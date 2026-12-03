@@ -1,0 +1,657 @@
+package de.local.abotracker.ui.screens
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import de.local.abotracker.model.*
+import java.time.LocalDate
+
+@Composable
+fun SubscriptionsScreen(
+    subscriptions: List<Subscription>,
+    settings: AppSettings,
+    sortOption: SortOption,
+    privacyRevealed: Boolean,
+    onTogglePrivacyReveal: () -> Unit,
+    onAddClick: () -> Unit,
+    onEditClick: (Subscription) -> Unit,
+    onQuickConvertTrial: (Subscription) -> Unit,
+    onQuickMarkCancelled: (Subscription) -> Unit,
+    onOpenCancelUrl: (String) -> Unit
+) {
+    val today = LocalDate.now()
+    val masked = settings.privacyModeBlurPrices && !privacyRevealed
+    val useShare = settings.enableSharedCosts && settings.useMyShareInTotals
+
+    var searchQuery by remember { mutableStateOf("") }
+    var statusFilter by remember { mutableStateOf<SubStatus?>(null) }
+    var categoryFilterId by remember { mutableStateOf<String?>(null) }
+
+    val activeSubs = remember(subscriptions) { subscriptions.filter { it.status == SubStatus.ACTIVE } }
+    val trialSubs = remember(subscriptions, settings.enableFreeTrials) {
+        if (settings.enableFreeTrials) subscriptions.filter { it.status == SubStatus.TRIAL } else emptyList()
+    }
+    val cancelledSubs = remember(subscriptions) { subscriptions.filter { it.status == SubStatus.CANCELLED } }
+
+    val totalMonthly = remember(activeSubs, useShare) { activeSubs.sumOf { it.monthlyCost(useShare) } }
+    val totalYearly = remember(activeSubs, useShare) { activeSubs.sumOf { it.yearlyCost(useShare) } }
+    val totalDaily = remember(activeSubs, useShare) { activeSubs.sumOf { it.dailyCost(useShare) } }
+    val totalWeekly = remember(activeSubs, useShare) { activeSubs.sumOf { it.weeklyCost(useShare) } }
+
+    val urgentDeadlines = remember(activeSubs, settings.warningDeadlineDays) {
+        activeSubs.count { it.daysUntilDeadline(today) in 0..settings.warningDeadlineDays.toLong() }
+    }
+    val urgentTrials = remember(trialSubs, settings.trialNotifyDaysBefore) {
+        trialSubs.count { (it.daysUntilTrialEnd(today) ?: Long.MAX_VALUE) in 0..maxOf(settings.trialNotifyDaysBefore, 7).toLong() }
+    }
+
+    val displayed = remember(subscriptions, searchQuery, statusFilter, categoryFilterId, sortOption, useShare, settings.enableFreeTrials) {
+        subscriptions
+            .filter { settings.enableFreeTrials || it.status != SubStatus.TRIAL }
+            .filter { statusFilter == null || it.status == statusFilter }
+            .filter { categoryFilterId == null || it.categoryId == categoryFilterId }
+            .filter { sub ->
+                if (searchQuery.isBlank()) true
+                else {
+                    val q = searchQuery.trim().lowercase()
+                    sub.name.lowercase().contains(q) ||
+                        sub.notes.lowercase().contains(q) ||
+                        sub.paymentMethod.lowercase().contains(q) ||
+                        sub.tags.any { it.lowercase().contains(q) } ||
+                        settings.categoryFor(sub.categoryId).name.lowercase().contains(q)
+                }
+            }
+            .let { list ->
+                when (sortOption) {
+                    SortOption.DEADLINE -> list.sortedBy { it.nextUpcomingDeadline(today) }
+                    SortOption.RENEWAL -> list.sortedBy { it.effectiveRenewalDate(today) }
+                    SortOption.PRICE_DESC -> list.sortedByDescending { it.monthlyCost(useShare) }
+                    SortOption.PRICE_ASC -> list.sortedBy { it.monthlyCost(useShare) }
+                    SortOption.NAME -> list.sortedBy { it.name.lowercase() }
+                }
+            }
+    }
+
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(16.dp, 8.dp, 16.dp, 92.dp),
+        verticalArrangement = Arrangement.spacedBy(if (settings.compactMode) 8.dp else 12.dp)
+    ) {
+        // Dashboard-Zusammenfassung
+        item {
+            DashboardCard(
+                settings = settings,
+                masked = masked,
+                totalMonthly = totalMonthly,
+                totalYearly = totalYearly,
+                totalWeekly = totalWeekly,
+                totalDaily = totalDaily,
+                activeCount = activeSubs.size,
+                trialCount = trialSubs.size,
+                urgentDeadlines = urgentDeadlines,
+                urgentTrials = urgentTrials,
+                savedMonthly = cancelledSubs.sumOf { it.monthlyCost(useShare) },
+                onClickPrivacy = onTogglePrivacyReveal
+            )
+        }
+
+        // Optionale Suchleiste
+        if (settings.showSearchBar && subscriptions.isNotEmpty()) {
+            item {
+                OutlinedTextField(
+                    value = searchQuery,
+                    onValueChange = { searchQuery = it },
+                    placeholder = { Text("Suchen (Name, Tag, Zahlungsart, Notiz)...") },
+                    leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
+                    trailingIcon = {
+                        if (searchQuery.isNotEmpty()) {
+                            IconButton(onClick = { searchQuery = "" }) {
+                                Icon(Icons.Default.Close, contentDescription = "Leeren")
+                            }
+                        }
+                    },
+                    singleLine = true,
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+        }
+
+        // Status-Filter
+        item {
+            val visibleStatuses = if (settings.enableFreeTrials) SubStatus.entries
+            else SubStatus.entries.filter { it != SubStatus.TRIAL }
+
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                item {
+                    FilterChip(
+                        selected = statusFilter == null,
+                        onClick = { statusFilter = null },
+                        label = { Text("Alle (${subscriptions.size})") }
+                    )
+                }
+                items(visibleStatuses) { st ->
+                    val count = subscriptions.count { it.status == st }
+                    FilterChip(
+                        selected = statusFilter == st,
+                        onClick = { statusFilter = if (statusFilter == st) null else st },
+                        label = { Text("${st.label} ($count)") }
+                    )
+                }
+            }
+        }
+
+        // Kategorie-Filter
+        if (settings.showCategoryFilterRow && subscriptions.isNotEmpty()) {
+            val usedCatIds = subscriptions.map { it.categoryId }.toSet()
+            val visibleCats = settings.categories.filter { it.id in usedCatIds }
+            if (visibleCats.size > 1) {
+                item {
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        items(visibleCats, key = { it.id }) { cat ->
+                            FilterChip(
+                                selected = categoryFilterId == cat.id,
+                                onClick = {
+                                    categoryFilterId = if (categoryFilterId == cat.id) null else cat.id
+                                },
+                                leadingIcon = {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(10.dp)
+                                            .clip(CircleShape)
+                                            .background(Color(cat.colorHex))
+                                    )
+                                },
+                                label = { Text(cat.name) }
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        // Liste oder Leerzustand
+        if (displayed.isEmpty()) {
+            item {
+                Card(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 24.dp),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f))
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(24.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Icon(
+                            Icons.Default.CreditCard,
+                            contentDescription = null,
+                            modifier = Modifier.size(40.dp),
+                            tint = MaterialTheme.colorScheme.primary
+                        )
+                        Text(
+                            text = if (subscriptions.isEmpty())
+                                "Noch keine Abos eingetragen"
+                            else
+                                "Keine Treffer für diesen Filter",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        if (subscriptions.isEmpty()) {
+                            Text(
+                                text = "Tippe auf +, um dein erstes Abo oder eine kostenlose Testphase anzulegen.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Button(onClick = onAddClick) {
+                                Icon(Icons.Default.Add, null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("Erstes Abo anlegen")
+                            }
+                        }
+                    }
+                }
+            }
+        } else {
+            items(displayed, key = { it.id }) { sub ->
+                SubscriptionItemCard(
+                    sub = sub,
+                    settings = settings,
+                    masked = masked,
+                    today = today,
+                    onClick = { onEditClick(sub) },
+                    onConvertTrial = { onQuickConvertTrial(sub) },
+                    onMarkCancelled = { onQuickMarkCancelled(sub) },
+                    onOpenCancelUrl = onOpenCancelUrl
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun DashboardCard(
+    settings: AppSettings,
+    masked: Boolean,
+    totalMonthly: Double,
+    totalYearly: Double,
+    totalWeekly: Double,
+    totalDaily: Double,
+    activeCount: Int,
+    trialCount: Int,
+    urgentDeadlines: Int,
+    urgentTrials: Int,
+    savedMonthly: Double,
+    onClickPrivacy: () -> Unit
+) {
+    val cur = settings.currency
+    ElevatedCard(modifier = Modifier.fillMaxWidth()) {
+        Column(
+            modifier = Modifier.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.Top
+            ) {
+                Column(
+                    modifier = Modifier.clickable(enabled = settings.privacyModeBlurPrices) { onClickPrivacy() }
+                ) {
+                    Text(
+                        text = if (settings.enableSharedCosts && settings.useMyShareInTotals)
+                            "Mein Monatsanteil ($activeCount aktiv)"
+                        else
+                            "Monatliche Fixkosten ($activeCount aktiv)",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Text(
+                        text = cur.format(totalMonthly, masked),
+                        style = MaterialTheme.typography.headlineMedium,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+
+                if (settings.showYearlyCost) {
+                    Column(horizontalAlignment = Alignment.End) {
+                        Text(
+                            text = "Pro Jahr",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Text(
+                            text = cur.format(totalYearly, masked),
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                }
+            }
+
+            // Optionale Tages- / Wochenkosten & Ersparnis
+            val subMetrics = buildList {
+                if (settings.showDailyCost) add("Tag: ${cur.format(totalDaily, masked)}")
+                if (settings.showWeeklyCost) add("Woche: ${cur.format(totalWeekly, masked)}")
+                if (settings.enableFreeTrials && trialCount > 0) add("$trialCount Testphase(n)")
+                if (settings.showSavingsFromCancelled && savedMonthly > 0.0) {
+                    add("Gespart: ${cur.format(savedMonthly, masked)}/M")
+                }
+            }
+            if (subMetrics.isNotEmpty()) {
+                Text(
+                    text = subMetrics.joinToString("  ·  "),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+
+            // Optionales Monatsbudget
+            if (settings.enableBudgetLimit && settings.monthlyBudgetLimit > 0) {
+                val ratio = (totalMonthly / settings.monthlyBudgetLimit).toFloat().coerceIn(0f, 1f)
+                val exceeded = totalMonthly > settings.monthlyBudgetLimit
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(
+                            text = if (exceeded) "Budget überschritten!" else "Monatsbudget",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = if (exceeded) FontWeight.Bold else FontWeight.Medium,
+                            color = if (exceeded) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Text(
+                            text = "${cur.format(totalMonthly, masked)} / ${cur.format(settings.monthlyBudgetLimit, masked)}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (exceeded) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    LinearProgressIndicator(
+                        progress = { ratio },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(7.dp)
+                            .clip(RoundedCornerShape(4.dp)),
+                        color = if (exceeded) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary
+                    )
+                }
+            }
+
+            // Dringende Hinweise (Testphasen & Kündigungsfristen)
+            if (urgentTrials > 0) {
+                Surface(
+                    color = Color(0xFFEDE9FE),
+                    shape = RoundedCornerShape(8.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(
+                            Icons.Default.Timer,
+                            contentDescription = null,
+                            tint = Color(0xFF5B21B6),
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Text(
+                            text = "$urgentTrials Testphase(n) laufen bald ab – rechtzeitig kündigen!",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = Color(0xFF4C1D95)
+                        )
+                    }
+                }
+            }
+
+            if (urgentDeadlines > 0) {
+                Surface(
+                    color = MaterialTheme.colorScheme.errorContainer,
+                    shape = RoundedCornerShape(8.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(
+                            Icons.Default.Warning,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onErrorContainer,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Text(
+                            text = "$urgentDeadlines Kündigungsfrist(en) in den nächsten ${settings.warningDeadlineDays} Tagen",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onErrorContainer
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun SubscriptionItemCard(
+    sub: Subscription,
+    settings: AppSettings,
+    masked: Boolean,
+    today: LocalDate,
+    onClick: () -> Unit,
+    onConvertTrial: () -> Unit,
+    onMarkCancelled: () -> Unit,
+    onOpenCancelUrl: (String) -> Unit
+) {
+    val category = settings.categoryFor(sub.categoryId)
+    val useShare = settings.enableSharedCosts && settings.useMyShareInTotals
+    val renewal = sub.effectiveRenewalDate(today)
+    val deadline = sub.cancellationDeadline(today)
+    val daysToDeadline = sub.daysUntilDeadline(today)
+    val missed = sub.isCurrentDeadlineMissed(today)
+    val cur = settings.currency
+
+    val (badgeBg, badgeFg, badgeText) = when (sub.status) {
+        SubStatus.TRIAL -> {
+            val dLeft = sub.daysUntilTrialEnd(today) ?: 0L
+            val label = when {
+                dLeft < 0 -> "Testphase abgelaufen (${renewal.format(Subscription.DATE_FORMAT)})"
+                dLeft == 0L -> "Testphase endet HEUTE! Danach ${cur.format(sub.effectivePrice(useShare), masked)}"
+                dLeft == 1L -> "Testphase endet MORGEN! Danach ${cur.format(sub.effectivePrice(useShare), masked)}"
+                else -> "Testphase: noch $dLeft T. (bis ${renewal.format(Subscription.DATE_FORMAT)})"
+            }
+            val bg = if (dLeft <= settings.trialNotifyDaysBefore) MaterialTheme.colorScheme.errorContainer else Color(0xFFEDE9FE)
+            val fg = if (dLeft <= settings.trialNotifyDaysBefore) MaterialTheme.colorScheme.onErrorContainer else Color(0xFF4C1D95)
+            Triple(bg, fg, label)
+        }
+
+        SubStatus.CANCELLED -> Triple(
+            MaterialTheme.colorScheme.surfaceVariant,
+            MaterialTheme.colorScheme.onSurfaceVariant,
+            "Gekündigt · läuft bis ${renewal.format(Subscription.DATE_FORMAT)}"
+        )
+
+        SubStatus.PAUSED -> Triple(
+            MaterialTheme.colorScheme.surfaceVariant,
+            MaterialTheme.colorScheme.onSurfaceVariant,
+            "Pausiert"
+        )
+
+        SubStatus.ACTIVE -> {
+            val label = when {
+                missed -> "Frist verpasst · Nächste: ${sub.nextUpcomingDeadline(today).format(Subscription.DATE_FORMAT)}"
+                daysToDeadline == 0L -> "Kündigungsfrist HEUTE!"
+                daysToDeadline == 1L -> "Kündigungsfrist MORGEN (${deadline.format(Subscription.DATE_FORMAT)})"
+                else -> "Kündigen bis ${deadline.format(Subscription.DATE_FORMAT)} (in $daysToDeadline T.)"
+            }
+            when {
+                missed || daysToDeadline <= settings.urgentDeadlineDays -> Triple(
+                    MaterialTheme.colorScheme.errorContainer,
+                    MaterialTheme.colorScheme.onErrorContainer,
+                    label
+                )
+                daysToDeadline <= settings.warningDeadlineDays -> Triple(
+                    Color(0xFFFFF3CD),
+                    Color(0xFF664D03),
+                    label
+                )
+                else -> Triple(
+                    MaterialTheme.colorScheme.secondaryContainer,
+                    MaterialTheme.colorScheme.onSecondaryContainer,
+                    label
+                )
+            }
+        }
+    }
+
+    OutlinedCard(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick)
+    ) {
+        Row(modifier = Modifier.height(IntrinsicSize.Min)) {
+            if (settings.showCategoryColorBar) {
+                Box(
+                    modifier = Modifier
+                        .width(6.dp)
+                        .fillMaxHeight()
+                        .background(Color(category.colorHex))
+                )
+            }
+
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .padding(if (settings.compactMode) 10.dp else 14.dp),
+                verticalArrangement = Arrangement.spacedBy(if (settings.compactMode) 4.dp else 6.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.Top
+                ) {
+                    Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                        Text(
+                            text = sub.name,
+                            style = if (settings.compactMode) MaterialTheme.typography.titleSmall else MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        val meta = buildList {
+                            add(category.name)
+                            if (sub.paymentMethod.isNotBlank()) add(sub.paymentMethod)
+                            if (settings.enableSharedCosts && sub.sharedCount > 1) add("1/${sub.sharedCount} Anteil")
+                        }.joinToString(" · ")
+                        Text(
+                            text = meta,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+
+                    Column(horizontalAlignment = Alignment.End) {
+                        val displayPrice = if (sub.status == SubStatus.TRIAL) {
+                            if (sub.trialPrice <= 0.0) "Gratis" else cur.format(sub.trialPrice, masked)
+                        } else {
+                            "${cur.format(sub.effectivePrice(useShare), masked)} / ${sub.cycle.shortLabel}"
+                        }
+                        Text(
+                            text = displayPrice,
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold
+                        )
+                        if (sub.status == SubStatus.TRIAL) {
+                            Text(
+                                text = "danach ${cur.format(sub.effectivePrice(useShare), masked)}/${sub.cycle.shortLabel}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        } else if (settings.showMonthlyEquivalentOnCard && sub.cycle != BillingCycle.MONTHLY) {
+                            Text(
+                                text = "≈ ${cur.format(sub.monthlyCost(useShare), masked)} / Monat",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                }
+
+                if (!settings.compactMode) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = if (sub.status == SubStatus.TRIAL)
+                                "Ende: ${renewal.format(Subscription.DATE_FORMAT)} · Frist: ${sub.noticePeriodDays} T."
+                            else
+                                "Verlängerung: ${renewal.format(Subscription.DATE_FORMAT)} · Frist: ${sub.noticePeriodDays} T.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        if (settings.showCancelLinkButton && sub.cancelUrl.isNotBlank()) {
+                            IconButton(
+                                onClick = { onOpenCancelUrl(sub.cancelUrl) },
+                                modifier = Modifier.size(28.dp)
+                            ) {
+                                Icon(
+                                    Icons.Default.OpenInNew,
+                                    contentDescription = "Kündigungsseite öffnen",
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(6.dp))
+                        .background(badgeBg)
+                        .padding(horizontal = 8.dp, vertical = 4.dp)
+                ) {
+                    Text(
+                        text = badgeText,
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.Medium,
+                        color = badgeFg
+                    )
+                }
+
+                // Schnellaktionen direkt für aktive Testphasen
+                if (sub.status == SubStatus.TRIAL && !settings.compactMode) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        FilledTonalButton(
+                            onClick = onConvertTrial,
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
+                            modifier = Modifier.height(30.dp)
+                        ) {
+                            Text("Übernehmen", style = MaterialTheme.typography.labelSmall)
+                        }
+                        OutlinedButton(
+                            onClick = onMarkCancelled,
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
+                            modifier = Modifier.height(30.dp)
+                        ) {
+                            Text("Gekündigt", style = MaterialTheme.typography.labelSmall)
+                        }
+                    }
+                }
+
+                if (settings.enableTags && sub.tags.isNotEmpty() && !settings.compactMode) {
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        sub.tags.forEach { tag ->
+                            Surface(
+                                color = MaterialTheme.colorScheme.surfaceVariant,
+                                shape = RoundedCornerShape(4.dp)
+                            ) {
+                                Text(
+                                    text = "#$tag",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                    }
+                }
+
+                if (settings.showNotesPreviewOnCard && sub.notes.isNotBlank() && !settings.compactMode) {
+                    Text(
+                        text = sub.notes,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+        }
+    }
+}
