@@ -467,7 +467,7 @@ data class Subscription(
                 }
             } else {
                 // Reguläres Abo ab knownStart
-                var cursor = knownStart
+                var cursor: LocalDate = knownStart
                 var guard = 0
                 while (!cursor.isAfter(stopDate) && guard < 1000) {
                     if (!cursor.isBefore(from)) {
@@ -546,7 +546,7 @@ data class Subscription(
      * Exakte Gesamtausgaben seit Vertragsbeginn (oder null falls kein Startdatum gesetzt).
      */
     fun totalSpentSinceStart(today: LocalDate = LocalDate.now(), useMyShare: Boolean = true): Double? {
-        val start = contractStartDate ?: if (status == SubStatus.TRIAL) trialStartDate else return null
+        val start = (contractStartDate ?: if (status == SubStatus.TRIAL) trialStartDate else null) ?: return null
         if (start.isAfter(today)) return 0.0
         return historicalCharges(
             from = start,
