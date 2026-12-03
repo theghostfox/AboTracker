@@ -93,8 +93,7 @@ class AppRepository(context: Context) {
                 s.sharedCount.toString(),
                 s.tags.joinToString(", "),
                 s.cancelUrl,
-                s.notes.replace("
-", " ")
+                s.notes.replace("\r\n", " ").replace("\n", " ")
             )
             sb.appendLine(fields.joinToString(";") { escapeCsv(it) })
         }
@@ -102,10 +101,9 @@ class AppRepository(context: Context) {
     }
 
     private fun escapeCsv(value: String): String {
-        val clean = value.replace(""", """")
-        return if (clean.contains(";") || clean.contains(""") || clean.contains("
-")) {
-            ""$clean""
+        val clean = value.replace("\"", "\"\"")
+        return if (clean.contains(";") || clean.contains("\"") || clean.contains("\n")) {
+            "\"$clean\""
         } else {
             clean
         }
