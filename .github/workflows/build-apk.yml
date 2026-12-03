@@ -10,7 +10,7 @@ on:
   workflow_dispatch:
     inputs:
       version_name:
-        description: 'Optionale Versionsnummer (z. B. 1.1.0, leer = aus build.gradle.kts)'
+        description: 'Optionale Versionsnummer (z. B. 1.2.0, leer = aus build.gradle.kts)'
         required: false
         default: ''
 
@@ -42,7 +42,7 @@ jobs:
         id: version
         run: |
           GRADLE_VER=$(sed -n 's/.*appVersionName.*"\([^"]*\)".*/\1/p' app/build.gradle.kts | head -n 1)
-          GRADLE_VER="${GRADLE_VER:-1.0.0}"
+          GRADLE_VER="${GRADLE_VER:-1.1.0}"
           if [ -n "${{ github.event.inputs.version_name }}" ]; then
             VER="${{ github.event.inputs.version_name }}"
           elif [[ "${{ github.ref }}" == refs/tags/v* ]]; then

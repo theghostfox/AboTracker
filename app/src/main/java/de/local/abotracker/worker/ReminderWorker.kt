@@ -22,6 +22,7 @@ import de.local.abotracker.data.AppRepository
 import de.local.abotracker.model.SubStatus
 import de.local.abotracker.model.Subscription
 import java.time.LocalDate
+import java.time.temporal.ChronoUnit
 import java.util.concurrent.TimeUnit
 
 class ReminderWorker(
@@ -38,27 +39,52 @@ class ReminderWorker(
 
         ensureChannel(applicationContext)
         val today = LocalDate.now()
+        val useShare = settings.enableSharedCosts && settings.useMyShareInTotals
 
         repo.loadSubscriptions().forEach { sub ->
             when (sub.status) {
                 SubStatus.TRIAL -> {
                     if (settings.enableFreeTrials && settings.notifyOnTrialEnd) {
-                        val daysLeft = sub.daysUntilTrialEnd(today) ?: return@forEach
-                        val threshold = maxOf(sub.reminderDaysBefore, settings.trialNotifyDaysBefore).toLong()
-                        if (daysLeft in 0..threshold) {
-                            val endStr = sub.effectiveRenewalDate(today).format(Subscription.DATE_FORMAT)
-                            val afterPrice = settings.currency.format(sub.effectivePrice(settings.useMyShareInTotals))
-                            val text = when (daysLeft) {
-                                0L -> "Testphase endet HEUTE ($endStr)! Danach $afterPrice / ${sub.cycle.shortLabel}."
-                                1L -> "Testphase endet MORGEN ($endStr)! Danach $afterPrice / ${sub.cycle.shortLabel}."
-                                else -> "Testphase endet in $daysLeft Tagen ($endStr). Danach $afterPrice."
+                        val daysLeft = sub.daysUntilTrialEnd(today)
+                        if (daysLeft != null) {
+                            val threshold = maxOf(sub.reminderDaysBefore, settings.trialNotifyDaysBefore).toLong()
+                            if (daysLeft in 0..threshold) {
+                                val endStr = sub.effectiveRenewalDate(today).format(Subscription.DATE_FORMAT)
+                                val afterPrice = settings.currency.format(sub.effectivePrice(useShare))
+                                val text = when (daysLeft) {
+                                    0L -> "Testphase endet HEUTE ($endStr)! Danach $afterPrice / ${sub.cycle.shortLabel}."
+                                    1L -> "Testphase endet MORGEN ($endStr)! Danach $afterPrice / ${sub.cycle.shortLabel}."
+                                    else -> "Testphase endet in $daysLeft Tagen ($endStr). Danach $afterPrice."
+                                }
+                                sendNotification(
+                                    applicationContext,
+                                    sub.id.hashCode() + 200_000,
+                                    "Testphase läuft ab: ${sub.name}",
+                                    text
+                                )
                             }
-                            sendNotification(
-                                applicationContext,
-                                sub.id.hashCode() + 200_000,
-                                "Testphase läuft ab: ${sub.name}",
-                                text
-                            )
+                        }
+                    }
+
+                    // Zwischen-Abbuchung bei mehr-monatigen vergünstigten Testabos
+                    if (settings.enableFreeTrials && settings.notifyOnRenewal && sub.trialPrice > 0.0) {
+                        val nextCharge = sub.nextPaidTrialChargeDate(today)
+                        if (nextCharge != null) {
+                            val daysToCharge = ChronoUnit.DAYS.between(today, nextCharge)
+                            if (daysToCharge in 0..settings.renewalNotifyDaysBefore.toLong()) {
+                                val trialPriceText = settings.currency.format(sub.effectiveTrialPrice(useShare))
+                                val whenStr = when (daysToCharge) {
+                                    0L -> "Heute"
+                                    1L -> "Morgen"
+                                    else -> "In $daysToCharge Tagen"
+                                }
+                                sendNotification(
+                                    applicationContext,
+                                    sub.id.hashCode() + 300_000,
+                                    "Testabo-Abbuchung: ${sub.name}",
+                                    "$whenStr werden $trialPriceText (Testpreis) fällig."
+                                )
+                            }
                         }
                     }
                 }
@@ -85,7 +111,7 @@ class ReminderWorker(
                     if (settings.notifyOnRenewal) {
                         val daysToRenewal = sub.daysUntilRenewal(today)
                         if (daysToRenewal in 0..settings.renewalNotifyDaysBefore.toLong()) {
-                            val priceText = settings.currency.format(sub.effectivePrice(settings.useMyShareInTotals))
+                            val priceText = settings.currency.format(sub.effectivePrice(useShare))
                             val whenStr = when (daysToRenewal) {
                                 0L -> "Heute"
                                 1L -> "Morgen"

@@ -38,6 +38,7 @@ fun SubscriptionsScreen(
     val today = LocalDate.now()
     val masked = settings.privacyModeBlurPrices && !privacyRevealed
     val useShare = settings.enableSharedCosts && settings.useMyShareInTotals
+    val includePaidTrials = settings.enableFreeTrials && settings.includePaidTrialsInTotals
 
     var searchQuery by remember { mutableStateOf("") }
     var statusFilter by remember { mutableStateOf<SubStatus?>(null) }
@@ -47,12 +48,24 @@ fun SubscriptionsScreen(
     val trialSubs = remember(subscriptions, settings.enableFreeTrials) {
         if (settings.enableFreeTrials) subscriptions.filter { it.status == SubStatus.TRIAL } else emptyList()
     }
+    val paidTrialSubs = remember(trialSubs) { trialSubs.filter { it.trialPrice > 0.0 } }
     val cancelledSubs = remember(subscriptions) { subscriptions.filter { it.status == SubStatus.CANCELLED } }
 
-    val totalMonthly = remember(activeSubs, useShare) { activeSubs.sumOf { it.monthlyCost(useShare) } }
-    val totalYearly = remember(activeSubs, useShare) { activeSubs.sumOf { it.yearlyCost(useShare) } }
-    val totalDaily = remember(activeSubs, useShare) { activeSubs.sumOf { it.dailyCost(useShare) } }
-    val totalWeekly = remember(activeSubs, useShare) { activeSubs.sumOf { it.weeklyCost(useShare) } }
+    val paidTrialMonthly = remember(paidTrialSubs, useShare, includePaidTrials) {
+        if (includePaidTrials) paidTrialSubs.sumOf { it.trialMonthlyCost(useShare) } else 0.0
+    }
+    val totalMonthly = remember(subscriptions, useShare, includePaidTrials) {
+        subscriptions.sumOf { it.currentMonthlyCost(useShare, includePaidTrials) }
+    }
+    val totalYearly = remember(subscriptions, useShare, includePaidTrials) {
+        subscriptions.sumOf { it.currentYearlyCost(useShare, includePaidTrials) }
+    }
+    val totalDaily = remember(subscriptions, useShare, includePaidTrials) {
+        subscriptions.sumOf { it.currentDailyCost(useShare, includePaidTrials) }
+    }
+    val totalWeekly = remember(subscriptions, useShare, includePaidTrials) {
+        subscriptions.sumOf { it.currentWeeklyCost(useShare, includePaidTrials) }
+    }
 
     val urgentDeadlines = remember(activeSubs, settings.warningDeadlineDays) {
         activeSubs.count { it.daysUntilDeadline(today) in 0..settings.warningDeadlineDays.toLong() }
@@ -61,7 +74,10 @@ fun SubscriptionsScreen(
         trialSubs.count { (it.daysUntilTrialEnd(today) ?: Long.MAX_VALUE) in 0..maxOf(settings.trialNotifyDaysBefore, 7).toLong() }
     }
 
-    val displayed = remember(subscriptions, searchQuery, statusFilter, categoryFilterId, sortOption, useShare, settings.enableFreeTrials) {
+    val displayed = remember(
+        subscriptions, searchQuery, statusFilter, categoryFilterId,
+        sortOption, useShare, includePaidTrials, settings.enableFreeTrials
+    ) {
         subscriptions
             .filter { settings.enableFreeTrials || it.status != SubStatus.TRIAL }
             .filter { statusFilter == null || it.status == statusFilter }
@@ -81,8 +97,12 @@ fun SubscriptionsScreen(
                 when (sortOption) {
                     SortOption.DEADLINE -> list.sortedBy { it.nextUpcomingDeadline(today) }
                     SortOption.RENEWAL -> list.sortedBy { it.effectiveRenewalDate(today) }
-                    SortOption.PRICE_DESC -> list.sortedByDescending { it.monthlyCost(useShare) }
-                    SortOption.PRICE_ASC -> list.sortedBy { it.monthlyCost(useShare) }
+                    SortOption.PRICE_DESC -> list.sortedByDescending {
+                        it.currentMonthlyCost(useShare, includePaidTrials = true)
+                    }
+                    SortOption.PRICE_ASC -> list.sortedBy {
+                        it.currentMonthlyCost(useShare, includePaidTrials = true)
+                    }
                     SortOption.NAME -> list.sortedBy { it.name.lowercase() }
                 }
             }
@@ -93,7 +113,6 @@ fun SubscriptionsScreen(
         contentPadding = PaddingValues(16.dp, 8.dp, 16.dp, 92.dp),
         verticalArrangement = Arrangement.spacedBy(if (settings.compactMode) 8.dp else 12.dp)
     ) {
-        // Dashboard-Zusammenfassung
         item {
             DashboardCard(
                 settings = settings,
@@ -102,7 +121,9 @@ fun SubscriptionsScreen(
                 totalYearly = totalYearly,
                 totalWeekly = totalWeekly,
                 totalDaily = totalDaily,
+                paidTrialMonthly = paidTrialMonthly,
                 activeCount = activeSubs.size,
+                paidTrialCount = if (includePaidTrials) paidTrialSubs.size else 0,
                 trialCount = trialSubs.size,
                 urgentDeadlines = urgentDeadlines,
                 urgentTrials = urgentTrials,
@@ -111,7 +132,6 @@ fun SubscriptionsScreen(
             )
         }
 
-        // Optionale Suchleiste
         if (settings.showSearchBar && subscriptions.isNotEmpty()) {
             item {
                 OutlinedTextField(
@@ -133,7 +153,6 @@ fun SubscriptionsScreen(
             }
         }
 
-        // Status-Filter
         item {
             val visibleStatuses = if (settings.enableFreeTrials) SubStatus.entries
             else SubStatus.entries.filter { it != SubStatus.TRIAL }
@@ -157,7 +176,6 @@ fun SubscriptionsScreen(
             }
         }
 
-        // Kategorie-Filter
         if (settings.showCategoryFilterRow && subscriptions.isNotEmpty()) {
             val usedCatIds = subscriptions.map { it.categoryId }.toSet()
             val visibleCats = settings.categories.filter { it.id in usedCatIds }
@@ -186,7 +204,6 @@ fun SubscriptionsScreen(
             }
         }
 
-        // Liste oder Leerzustand
         if (displayed.isEmpty()) {
             item {
                 Card(
@@ -218,7 +235,7 @@ fun SubscriptionsScreen(
                         )
                         if (subscriptions.isEmpty()) {
                             Text(
-                                text = "Tippe auf +, um dein erstes Abo oder eine kostenlose Testphase anzulegen.",
+                                text = "Tippe auf +, um dein erstes Abo oder eine Testphase anzulegen.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -256,7 +273,9 @@ private fun DashboardCard(
     totalYearly: Double,
     totalWeekly: Double,
     totalDaily: Double,
+    paidTrialMonthly: Double,
     activeCount: Int,
+    paidTrialCount: Int,
     trialCount: Int,
     urgentDeadlines: Int,
     urgentTrials: Int,
@@ -277,11 +296,16 @@ private fun DashboardCard(
                 Column(
                     modifier = Modifier.clickable(enabled = settings.privacyModeBlurPrices) { onClickPrivacy() }
                 ) {
+                    val countDesc = if (paidTrialCount > 0) {
+                        "$activeCount aktiv + $paidTrialCount Testabo"
+                    } else {
+                        "$activeCount aktiv"
+                    }
                     Text(
                         text = if (settings.enableSharedCosts && settings.useMyShareInTotals)
-                            "Mein Monatsanteil ($activeCount aktiv)"
+                            "Mein Monatsanteil ($countDesc)"
                         else
-                            "Monatliche Fixkosten ($activeCount aktiv)",
+                            "Monatliche Fixkosten ($countDesc)",
                         style = MaterialTheme.typography.labelMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -308,11 +332,11 @@ private fun DashboardCard(
                 }
             }
 
-            // Optionale Tages- / Wochenkosten & Ersparnis
             val subMetrics = buildList {
+                if (paidTrialMonthly > 0.0) add("davon Testabos: ${cur.format(paidTrialMonthly, masked)}/M")
                 if (settings.showDailyCost) add("Tag: ${cur.format(totalDaily, masked)}")
                 if (settings.showWeeklyCost) add("Woche: ${cur.format(totalWeekly, masked)}")
-                if (settings.enableFreeTrials && trialCount > 0) add("$trialCount Testphase(n)")
+                if (settings.enableFreeTrials && trialCount > 0 && paidTrialCount == 0) add("$trialCount Testphase(n)")
                 if (settings.showSavingsFromCancelled && savedMonthly > 0.0) {
                     add("Gespart: ${cur.format(savedMonthly, masked)}/M")
                 }
@@ -325,7 +349,6 @@ private fun DashboardCard(
                 )
             }
 
-            // Optionales Monatsbudget
             if (settings.enableBudgetLimit && settings.monthlyBudgetLimit > 0) {
                 val ratio = (totalMonthly / settings.monthlyBudgetLimit).toFloat().coerceIn(0f, 1f)
                 val exceeded = totalMonthly > settings.monthlyBudgetLimit
@@ -357,7 +380,6 @@ private fun DashboardCard(
                 }
             }
 
-            // Dringende Hinweise (Testphasen & Kündigungsfristen)
             if (urgentTrials > 0) {
                 Surface(
                     color = Color(0xFFEDE9FE),
@@ -436,11 +458,13 @@ private fun SubscriptionItemCard(
     val (badgeBg, badgeFg, badgeText) = when (sub.status) {
         SubStatus.TRIAL -> {
             val dLeft = sub.daysUntilTrialEnd(today) ?: 0L
+            val monthPos = sub.trialMonthPositionLabel(today)
+            val prefix = if (monthPos != null) "$monthPos · " else ""
             val label = when {
                 dLeft < 0 -> "Testphase abgelaufen (${renewal.format(Subscription.DATE_FORMAT)})"
                 dLeft == 0L -> "Testphase endet HEUTE! Danach ${cur.format(sub.effectivePrice(useShare), masked)}"
                 dLeft == 1L -> "Testphase endet MORGEN! Danach ${cur.format(sub.effectivePrice(useShare), masked)}"
-                else -> "Testphase: noch $dLeft T. (bis ${renewal.format(Subscription.DATE_FORMAT)})"
+                else -> "${prefix}noch $dLeft T. (bis ${renewal.format(Subscription.DATE_FORMAT)})"
             }
             val bg = if (dLeft <= settings.trialNotifyDaysBefore) MaterialTheme.colorScheme.errorContainer else Color(0xFFEDE9FE)
             val fg = if (dLeft <= settings.trialNotifyDaysBefore) MaterialTheme.colorScheme.onErrorContainer else Color(0xFF4C1D95)
@@ -450,7 +474,7 @@ private fun SubscriptionItemCard(
         SubStatus.CANCELLED -> Triple(
             MaterialTheme.colorScheme.surfaceVariant,
             MaterialTheme.colorScheme.onSurfaceVariant,
-            "Gekündigt · läuft bis ${renewal.format(Subscription.DATE_FORMAT)}"
+            "Gekündigt · bis ${(sub.cancelledDate ?: renewal).format(Subscription.DATE_FORMAT)}"
         )
 
         SubStatus.PAUSED -> Triple(
@@ -536,21 +560,40 @@ private fun SubscriptionItemCard(
 
                     Column(horizontalAlignment = Alignment.End) {
                         val displayPrice = if (sub.status == SubStatus.TRIAL) {
-                            if (sub.trialPrice <= 0.0) "Gratis" else cur.format(sub.trialPrice, masked)
+                            if (sub.trialPrice <= 0.0) {
+                                "Gratis"
+                            } else {
+                                val tp = cur.format(sub.effectiveTrialPrice(useShare), masked)
+                                when (sub.trialBillingMode) {
+                                    TrialBillingMode.ONCE -> "$tp einmalig"
+                                    TrialBillingMode.SAME_AS_CYCLE -> "$tp / ${sub.cycle.shortLabel}"
+                                    else -> "$tp / ${sub.trialBillingMode.shortLabel}"
+                                }
+                            }
                         } else {
                             "${cur.format(sub.effectivePrice(useShare), masked)} / ${sub.cycle.shortLabel}"
                         }
+
                         Text(
                             text = displayPrice,
                             style = MaterialTheme.typography.titleSmall,
                             fontWeight = FontWeight.Bold
                         )
+
                         if (sub.status == SubStatus.TRIAL) {
-                            Text(
-                                text = "danach ${cur.format(sub.effectivePrice(useShare), masked)}/${sub.cycle.shortLabel}",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
+                            if (sub.trialPrice > 0.0 && sub.trialBillingMode == TrialBillingMode.ONCE && settings.showMonthlyEquivalentOnCard) {
+                                Text(
+                                    text = "≈ ${cur.format(sub.trialMonthlyCost(useShare), masked)}/M · danach ${cur.format(sub.effectivePrice(useShare), masked)}/${sub.cycle.shortLabel}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            } else {
+                                Text(
+                                    text = "danach ${cur.format(sub.effectivePrice(useShare), masked)}/${sub.cycle.shortLabel}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
                         } else if (settings.showMonthlyEquivalentOnCard && sub.cycle != BillingCycle.MONTHLY) {
                             Text(
                                 text = "≈ ${cur.format(sub.monthlyCost(useShare), masked)} / Monat",
@@ -567,13 +610,21 @@ private fun SubscriptionItemCard(
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
+                        val dateInfo = if (sub.status == SubStatus.TRIAL) {
+                            val nextTrialPay = sub.nextPaidTrialChargeDate(today)
+                            if (nextTrialPay != null && sub.trialBillingMode != TrialBillingMode.ONCE) {
+                                "Nächste Rate: ${nextTrialPay.format(Subscription.DATE_FORMAT)} · Ende: ${renewal.format(Subscription.DATE_FORMAT)}"
+                            } else {
+                                "Test-Ende: ${renewal.format(Subscription.DATE_FORMAT)} · Frist: ${sub.noticePeriodDays} T."
+                            }
+                        } else {
+                            "Verlängerung: ${renewal.format(Subscription.DATE_FORMAT)} · Frist: ${sub.noticePeriodDays} T."
+                        }
                         Text(
-                            text = if (sub.status == SubStatus.TRIAL)
-                                "Ende: ${renewal.format(Subscription.DATE_FORMAT)} · Frist: ${sub.noticePeriodDays} T."
-                            else
-                                "Verlängerung: ${renewal.format(Subscription.DATE_FORMAT)} · Frist: ${sub.noticePeriodDays} T.",
+                            text = dateInfo,
                             style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.weight(1f)
                         )
                         if (settings.showCancelLinkButton && sub.cancelUrl.isNotBlank()) {
                             IconButton(
@@ -587,6 +638,20 @@ private fun SubscriptionItemCard(
                                 )
                             }
                         }
+                    }
+                }
+
+                // Fortschrittsbalken für mehr-monatige / laufende Testphasen
+                if (sub.status == SubStatus.TRIAL && settings.showTrialProgressOnCard && !settings.compactMode) {
+                    sub.trialProgress(today)?.let { progress ->
+                        LinearProgressIndicator(
+                            progress = { progress },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(5.dp)
+                                .clip(RoundedCornerShape(3.dp)),
+                            color = Color(0xFF7C3AED)
+                        )
                     }
                 }
 
@@ -604,7 +669,6 @@ private fun SubscriptionItemCard(
                     )
                 }
 
-                // Schnellaktionen direkt für aktive Testphasen
                 if (sub.status == SubStatus.TRIAL && !settings.compactMode) {
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         FilledTonalButton(

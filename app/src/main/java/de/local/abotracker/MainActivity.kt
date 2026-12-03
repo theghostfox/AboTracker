@@ -60,7 +60,6 @@ class MainActivity : ComponentActivity() {
             var showEditor by remember { mutableStateOf(false) }
             var importMergeMode by remember { mutableStateOf(false) }
 
-            // Dynamisch Screenshot-Schutz anwenden
             LaunchedEffect(settings.blockScreenshots) {
                 if (settings.blockScreenshots) {
                     window.setFlags(
@@ -124,7 +123,6 @@ class MainActivity : ComponentActivity() {
                 if (uri != null) {
                     runCatching {
                         context.contentResolver.openOutputStream(uri)?.use {
-                            // UTF-8 BOM für saubere Umlaute in Excel
                             it.write(byteArrayOf(0xEF.toByte(), 0xBB.toByte(), 0xBF.toByte()))
                             it.write(repo.exportCsv(subscriptions, settings).toByteArray())
                         }
@@ -152,7 +150,10 @@ class MainActivity : ComponentActivity() {
                             saveSubs(merged)
                         } else {
                             saveSubs(backup.subscriptions)
-                            backup.settings?.let { saveSettings(it); sortOption = it.defaultSort }
+                            backup.settings?.let {
+                                saveSettings(it)
+                                sortOption = it.defaultSort
+                            }
                         }
                         backup.subscriptions.size
                     }.onSuccess { count ->
@@ -277,10 +278,15 @@ class MainActivity : ComponentActivity() {
                                         showEditor = true
                                     },
                                     onQuickConvertTrial = { sub ->
-                                        val nextDate = sub.cycle.advance(sub.trialEndDate ?: LocalDate.now())
+                                        val endDate = sub.trialEndDate ?: LocalDate.now()
+                                        val nextDate = sub.cycle.advance(endDate)
                                         val updated = subscriptions.map {
                                             if (it.id == sub.id) {
-                                                it.copy(status = SubStatus.ACTIVE, renewalDate = nextDate)
+                                                it.copy(
+                                                    status = SubStatus.ACTIVE,
+                                                    renewalDate = nextDate,
+                                                    contractStartDate = it.contractStartDate ?: it.trialStartDate ?: LocalDate.now()
+                                                )
                                             } else it
                                         }
                                         saveSubs(updated)
@@ -288,7 +294,12 @@ class MainActivity : ComponentActivity() {
                                     },
                                     onQuickMarkCancelled = { sub ->
                                         val updated = subscriptions.map {
-                                            if (it.id == sub.id) it.copy(status = SubStatus.CANCELLED) else it
+                                            if (it.id == sub.id) {
+                                                it.copy(
+                                                    status = SubStatus.CANCELLED,
+                                                    cancelledDate = LocalDate.now()
+                                                )
+                                            } else it
                                         }
                                         saveSubs(updated)
                                         Toast.makeText(context, "„${sub.name}“ als gekündigt markiert", Toast.LENGTH_SHORT).show()
@@ -306,7 +317,11 @@ class MainActivity : ComponentActivity() {
                                 MainTab.STATISTICS -> StatisticsScreen(
                                     subscriptions = subscriptions,
                                     settings = settings,
-                                    privacyRevealed = privacyRevealed
+                                    privacyRevealed = privacyRevealed,
+                                    onEnableContractStartDate = {
+                                        saveSettings(settings.copy(enableContractStartDate = true))
+                                        Toast.makeText(context, "Startdatum-Feld im Editor aktiviert", Toast.LENGTH_SHORT).show()
+                                    }
                                 )
 
                                 MainTab.SETTINGS -> SettingsScreen(

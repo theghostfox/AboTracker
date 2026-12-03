@@ -11,6 +11,7 @@ import de.local.abotracker.model.SortOption
 import de.local.abotracker.model.SubStatus
 import de.local.abotracker.model.Subscription
 import de.local.abotracker.model.ThemeMode
+import de.local.abotracker.model.TrialBillingMode
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -50,7 +51,7 @@ class AppRepository(context: Context) {
 
     fun exportFullBackupJson(items: List<Subscription>, settings: AppSettings): String {
         val root = JSONObject().apply {
-            put("schemaVersion", 2)
+            put("schemaVersion", 3)
             put("exportedAt", LocalDate.now().toString())
             put("subscriptions", subscriptionsToJsonArray(items))
             put("settings", settingsToJsonObject(settings))
@@ -61,7 +62,6 @@ class AppRepository(context: Context) {
     fun importBackupJson(raw: String): FullBackup {
         val trimmed = raw.trim()
         return if (trimmed.startsWith("[")) {
-            // Abwärtskompatibel zu reinen Array-Backups
             FullBackup(parseSubscriptionsArray(JSONArray(trimmed)), null)
         } else {
             val root = JSONObject(trimmed)
@@ -73,18 +73,22 @@ class AppRepository(context: Context) {
 
     fun exportCsv(items: List<Subscription>, settings: AppSettings): String {
         val sb = StringBuilder()
-        sb.appendLine("Name;Preis;Mein Anteil;Intervall;Monatlich;Jährlich;Status;Nächste Verlängerung;Kündigungsfrist (Tage);Kündigungs-Deadline;Kategorie;Zahlungsmethode;Geteilt durch;Tags;Kündigungs-Link;Notizen")
+        sb.appendLine("Name;Preis;Testpreis;Test-Abrechnung;Mein Anteil;Intervall;Aktuell Monatlich;Jährlich;Status;Startdatum;Nächste Verlängerung;Kündigungsfrist (Tage);Kündigungs-Deadline;Kategorie;Zahlungsmethode;Geteilt durch;Tags;Kündigungs-Link;Notizen")
         val today = LocalDate.now()
+        val useShare = settings.enableSharedCosts && settings.useMyShareInTotals
         items.forEach { s ->
             val catName = settings.categoryFor(s.categoryId).name
             val fields = listOf(
                 s.name,
                 "%.2f".format(Locale.GERMANY, s.price),
+                if (s.status == SubStatus.TRIAL) "%.2f".format(Locale.GERMANY, s.trialPrice) else "",
+                if (s.status == SubStatus.TRIAL) s.trialBillingMode.label else "",
                 "%.2f".format(Locale.GERMANY, s.effectivePrice(true)),
                 s.cycle.label,
-                "%.2f".format(Locale.GERMANY, s.monthlyCost(settings.useMyShareInTotals)),
-                "%.2f".format(Locale.GERMANY, s.yearlyCost(settings.useMyShareInTotals)),
+                "%.2f".format(Locale.GERMANY, s.currentMonthlyCost(useShare, settings.includePaidTrialsInTotals)),
+                "%.2f".format(Locale.GERMANY, s.currentYearlyCost(useShare, settings.includePaidTrialsInTotals)),
                 s.status.label,
+                s.contractStartDate?.format(Subscription.DATE_FORMAT) ?: "",
                 s.effectiveRenewalDate(today).format(Subscription.DATE_FORMAT),
                 s.noticePeriodDays.toString(),
                 s.cancellationDeadline(today).format(Subscription.DATE_FORMAT),
@@ -127,10 +131,13 @@ class AppRepository(context: Context) {
                 put("tags", JSONArray(s.tags))
                 put("status", s.status.name)
                 put("autoRollover", s.autoRollover)
+                put("trialStartDate", s.trialStartDate?.toString() ?: JSONObject.NULL)
                 put("trialEndDate", s.trialEndDate?.toString() ?: JSONObject.NULL)
                 put("trialPrice", s.trialPrice)
+                put("trialBillingMode", s.trialBillingMode.name)
                 put("sharedCount", s.sharedCount)
                 put("contractStartDate", s.contractStartDate?.toString() ?: JSONObject.NULL)
+                put("cancelledDate", s.cancelledDate?.toString() ?: JSONObject.NULL)
                 put("priceHistory", JSONArray().apply {
                     s.priceHistory.forEach { entry ->
                         put(JSONObject().apply {
@@ -174,12 +181,10 @@ class AppRepository(context: Context) {
                 }
             }
 
-            val trialEnd = if (o.isNull("trialEndDate")) null else {
-                runCatching { LocalDate.parse(o.optString("trialEndDate")) }.getOrNull()
-            }
-            val startDate = if (o.isNull("contractStartDate")) null else {
-                runCatching { LocalDate.parse(o.optString("contractStartDate")) }.getOrNull()
-            }
+            val trialStart = parseOptionalDate(o, "trialStartDate")
+            val trialEnd = parseOptionalDate(o, "trialEndDate")
+            val startDate = parseOptionalDate(o, "contractStartDate")
+            val cancelledDate = parseOptionalDate(o, "cancelledDate")
 
             list.add(
                 Subscription(
@@ -200,15 +205,25 @@ class AppRepository(context: Context) {
                     tags = tags,
                     status = enumOrDefault(o.optString("status"), SubStatus.ACTIVE),
                     autoRollover = o.optBoolean("autoRollover", true),
+                    trialStartDate = trialStart,
                     trialEndDate = trialEnd,
-                    trialPrice = o.optDouble("trialPrice", 0.0),
+                    trialPrice = o.optDouble("trialPrice", 0.0).coerceAtLeast(0.0),
+                    trialBillingMode = enumOrDefault(o.optString("trialBillingMode"), TrialBillingMode.PER_MONTH),
                     sharedCount = o.optInt("sharedCount", 1).coerceAtLeast(1),
                     contractStartDate = startDate,
+                    cancelledDate = cancelledDate,
                     priceHistory = history
                 )
             )
         }
         return list
+    }
+
+    private fun parseOptionalDate(o: JSONObject, key: String): LocalDate? {
+        if (!o.has(key) || o.isNull(key)) return null
+        val raw = o.optString(key, "").trim()
+        if (raw.isEmpty() || raw == "null") return null
+        return runCatching { LocalDate.parse(raw) }.getOrNull()
     }
 
     private fun settingsToJsonObject(s: AppSettings): JSONObject = JSONObject().apply {
@@ -222,6 +237,7 @@ class AppRepository(context: Context) {
         put("showSearchBar", s.showSearchBar)
         put("showCategoryFilterRow", s.showCategoryFilterRow)
         put("showQuickTemplates", s.showQuickTemplates)
+        put("showTrialProgressOnCard", s.showTrialProgressOnCard)
 
         put("currency", s.currency.name)
         put("showDailyCost", s.showDailyCost)
@@ -230,6 +246,7 @@ class AppRepository(context: Context) {
         put("enableBudgetLimit", s.enableBudgetLimit)
         put("monthlyBudgetLimit", s.monthlyBudgetLimit)
         put("enableFreeTrials", s.enableFreeTrials)
+        put("includePaidTrialsInTotals", s.includePaidTrialsInTotals)
         put("includeTrialsInForecast", s.includeTrialsInForecast)
         put("enableSharedCosts", s.enableSharedCosts)
         put("useMyShareInTotals", s.useMyShareInTotals)
@@ -245,6 +262,14 @@ class AppRepository(context: Context) {
         put("statsShowTopExpensive", s.statsShowTopExpensive)
         put("statsShowSavingsCard", s.statsShowSavingsCard)
         put("statsShowTrialSummary", s.statsShowTrialSummary)
+
+        put("statsShowPastHistoryTab", s.statsShowPastHistoryTab)
+        put("pastStatsEstimateWithoutStartDate", s.pastStatsEstimateWithoutStartDate)
+        put("statsPastShowMonthlyChart", s.statsPastShowMonthlyChart)
+        put("statsPastShowSubRanking", s.statsPastShowSubRanking)
+        put("statsPastShowCategoryBreakdown", s.statsPastShowCategoryBreakdown)
+        put("statsPastShowYearlyComparison", s.statsPastShowYearlyComparison)
+        put("statsPastShowPriceChanges", s.statsPastShowPriceChanges)
 
         put("notificationsEnabled", s.notificationsEnabled)
         put("notifyOnDeadline", s.notifyOnDeadline)
@@ -304,6 +329,7 @@ class AppRepository(context: Context) {
             showSearchBar = o.optBoolean("showSearchBar", d.showSearchBar),
             showCategoryFilterRow = o.optBoolean("showCategoryFilterRow", d.showCategoryFilterRow),
             showQuickTemplates = o.optBoolean("showQuickTemplates", d.showQuickTemplates),
+            showTrialProgressOnCard = o.optBoolean("showTrialProgressOnCard", d.showTrialProgressOnCard),
 
             currency = enumOrDefault(o.optString("currency"), d.currency),
             showDailyCost = o.optBoolean("showDailyCost", d.showDailyCost),
@@ -312,6 +338,7 @@ class AppRepository(context: Context) {
             enableBudgetLimit = o.optBoolean("enableBudgetLimit", d.enableBudgetLimit),
             monthlyBudgetLimit = o.optDouble("monthlyBudgetLimit", d.monthlyBudgetLimit),
             enableFreeTrials = o.optBoolean("enableFreeTrials", d.enableFreeTrials),
+            includePaidTrialsInTotals = o.optBoolean("includePaidTrialsInTotals", d.includePaidTrialsInTotals),
             includeTrialsInForecast = o.optBoolean("includeTrialsInForecast", d.includeTrialsInForecast),
             enableSharedCosts = o.optBoolean("enableSharedCosts", d.enableSharedCosts),
             useMyShareInTotals = o.optBoolean("useMyShareInTotals", d.useMyShareInTotals),
@@ -327,6 +354,14 @@ class AppRepository(context: Context) {
             statsShowTopExpensive = o.optBoolean("statsShowTopExpensive", d.statsShowTopExpensive),
             statsShowSavingsCard = o.optBoolean("statsShowSavingsCard", d.statsShowSavingsCard),
             statsShowTrialSummary = o.optBoolean("statsShowTrialSummary", d.statsShowTrialSummary),
+
+            statsShowPastHistoryTab = o.optBoolean("statsShowPastHistoryTab", d.statsShowPastHistoryTab),
+            pastStatsEstimateWithoutStartDate = o.optBoolean("pastStatsEstimateWithoutStartDate", d.pastStatsEstimateWithoutStartDate),
+            statsPastShowMonthlyChart = o.optBoolean("statsPastShowMonthlyChart", d.statsPastShowMonthlyChart),
+            statsPastShowSubRanking = o.optBoolean("statsPastShowSubRanking", d.statsPastShowSubRanking),
+            statsPastShowCategoryBreakdown = o.optBoolean("statsPastShowCategoryBreakdown", d.statsPastShowCategoryBreakdown),
+            statsPastShowYearlyComparison = o.optBoolean("statsPastShowYearlyComparison", d.statsPastShowYearlyComparison),
+            statsPastShowPriceChanges = o.optBoolean("statsPastShowPriceChanges", d.statsPastShowPriceChanges),
 
             notificationsEnabled = o.optBoolean("notificationsEnabled", d.notificationsEnabled),
             notifyOnDeadline = o.optBoolean("notifyOnDeadline", d.notifyOnDeadline),

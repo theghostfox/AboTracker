@@ -6,7 +6,6 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
@@ -16,7 +15,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import de.local.abotracker.model.*
@@ -106,6 +104,13 @@ fun SettingsScreen(
                 onCheckedChange = { onUpdateSettings(settings.copy(showCategoryColorBar = it)) }
             )
             SettingsToggleRow(
+                title = "Fortschrittsbalken bei Testphasen",
+                subtitle = "Zeigt den zeitlichen Verlauf mehr-monatiger Testabos",
+                checked = settings.showTrialProgressOnCard,
+                enabled = settings.enableFreeTrials,
+                onCheckedChange = { onUpdateSettings(settings.copy(showTrialProgressOnCard = it)) }
+            )
+            SettingsToggleRow(
                 title = "Monats-Umrechnung auf Karte",
                 subtitle = "Bei Jahres-/Quartalsabos zusätzlich „≈ €/Monat“ anzeigen",
                 checked = settings.showMonthlyEquivalentOnCard,
@@ -157,13 +162,21 @@ fun SettingsScreen(
 
             Spacer(Modifier.height(8.dp))
             SettingsToggleRow(
-                title = "Testphasen-Modus (Free Trials)",
-                subtitle = "Testphasen separat tracken & vor Ablauf warnen",
+                title = "Testphasen-Modus (Free & Aktions-Abos)",
+                subtitle = "Kostenlose & vergünstigte Testphasen separat tracken",
                 checked = settings.enableFreeTrials,
                 onCheckedChange = { onUpdateSettings(settings.copy(enableFreeTrials = it)) }
             )
             SettingsToggleRow(
-                title = "Testphasen in 12-Monats-Prognose einbeziehen",
+                title = "Vergünstigte Testabos in Monatsbetrag einrechnen",
+                subtitle = "Testabos mit Preis > 0 € zählen sofort im Dashboard & Budget mit",
+                checked = settings.includePaidTrialsInTotals,
+                enabled = settings.enableFreeTrials,
+                onCheckedChange = { onUpdateSettings(settings.copy(includePaidTrialsInTotals = it)) }
+            )
+            SettingsToggleRow(
+                title = "Testphasen in 12-Monats-Prognose fortführen",
+                subtitle = "Rechnet nach Ablauf der Testphase mit dem Normalpreis weiter",
                 checked = settings.includeTrialsInForecast,
                 enabled = settings.enableFreeTrials,
                 onCheckedChange = { onUpdateSettings(settings.copy(includeTrialsInForecast = it)) }
@@ -225,7 +238,7 @@ fun SettingsScreen(
             )
             SettingsToggleRow(
                 title = "Preis-Verlauf automatisch protokollieren",
-                subtitle = "Speichert alte Preise bei Preiserhöhungen",
+                subtitle = "Speichert alte Preise bei Preiserhöhungen für die Historie",
                 checked = settings.enablePriceHistory,
                 onCheckedChange = { onUpdateSettings(settings.copy(enablePriceHistory = it)) }
             )
@@ -236,8 +249,8 @@ fun SettingsScreen(
                 onCheckedChange = { onUpdateSettings(settings.copy(enableTags = it)) }
             )
             SettingsToggleRow(
-                title = "Vertragsbeginn & bisherige Gesamtkosten",
-                subtitle = "Optionales Startdatum im Editor einblenden",
+                title = "Vertragsbeginn im Editor anzeigen",
+                subtitle = "Für exakte Vergangenheits-Statistiken & Gesamtkosten",
                 checked = settings.enableContractStartDate,
                 onCheckedChange = { onUpdateSettings(settings.copy(enableContractStartDate = it)) }
             )
@@ -250,9 +263,9 @@ fun SettingsScreen(
             HorizontalDivider()
         }
 
-        // 3. Statistik-Module
+        // 3. Statistik-Module (Aktuell & Vorschau)
         item {
-            SettingsSectionHeader("Statistik-Module")
+            SettingsSectionHeader("Statistik-Module: Aktuell & Vorschau")
             SettingsToggleRow(
                 title = "Ausgaben nach Kategorie",
                 checked = settings.statsShowCategoryBreakdown,
@@ -287,7 +300,56 @@ fun SettingsScreen(
             HorizontalDivider()
         }
 
-        // 4. Erinnerungen & Standard-Fristen
+        // 4. Statistik-Module (Vergangenheit)
+        item {
+            SettingsSectionHeader("Statistik-Module: Vergangenheit")
+            SettingsToggleRow(
+                title = "Vergangenheits-Statistik aktivieren",
+                subtitle = "Eigener Bereich für historische Ausgaben & Zeiträume",
+                checked = settings.statsShowPastHistoryTab,
+                onCheckedChange = { onUpdateSettings(settings.copy(statsShowPastHistoryTab = it)) }
+            )
+            SettingsToggleRow(
+                title = "Abos ohne Startdatum rückwärts schätzen",
+                subtitle = "Aus = nur Abos mit explizitem Startdatum zählen in der Historie",
+                checked = settings.pastStatsEstimateWithoutStartDate,
+                enabled = settings.statsShowPastHistoryTab,
+                onCheckedChange = { onUpdateSettings(settings.copy(pastStatsEstimateWithoutStartDate = it)) }
+            )
+            SettingsToggleRow(
+                title = "Monatsverlauf (mit Einzelabbuchungen)",
+                checked = settings.statsPastShowMonthlyChart,
+                enabled = settings.statsShowPastHistoryTab,
+                onCheckedChange = { onUpdateSettings(settings.copy(statsPastShowMonthlyChart = it)) }
+            )
+            SettingsToggleRow(
+                title = "Ausgaben-Ranking pro Abo",
+                checked = settings.statsPastShowSubRanking,
+                enabled = settings.statsShowPastHistoryTab,
+                onCheckedChange = { onUpdateSettings(settings.copy(statsPastShowSubRanking = it)) }
+            )
+            SettingsToggleRow(
+                title = "Kategorien-Verteilung (Vergangenheit)",
+                checked = settings.statsPastShowCategoryBreakdown,
+                enabled = settings.statsShowPastHistoryTab,
+                onCheckedChange = { onUpdateSettings(settings.copy(statsPastShowCategoryBreakdown = it)) }
+            )
+            SettingsToggleRow(
+                title = "Jahresvergleich",
+                checked = settings.statsPastShowYearlyComparison,
+                enabled = settings.statsShowPastHistoryTab,
+                onCheckedChange = { onUpdateSettings(settings.copy(statsPastShowYearlyComparison = it)) }
+            )
+            SettingsToggleRow(
+                title = "Preisänderungen-Verlauf",
+                checked = settings.statsPastShowPriceChanges,
+                enabled = settings.statsShowPastHistoryTab,
+                onCheckedChange = { onUpdateSettings(settings.copy(statsPastShowPriceChanges = it)) }
+            )
+            HorizontalDivider()
+        }
+
+        // 5. Erinnerungen & Standard-Fristen
         item {
             SettingsSectionHeader("Erinnerungen & Fristen")
             SettingsToggleRow(
@@ -304,6 +366,7 @@ fun SettingsScreen(
             )
             SettingsToggleRow(
                 title = "Vor Abbuchung erinnern",
+                subtitle = "Gilt auch für Raten vergünstigter Testabos",
                 checked = settings.notifyOnRenewal,
                 enabled = settings.notificationsEnabled,
                 onCheckedChange = { onUpdateSettings(settings.copy(notifyOnRenewal = it)) }
@@ -360,7 +423,7 @@ fun SettingsScreen(
             HorizontalDivider(modifier = Modifier.padding(top = 8.dp))
         }
 
-        // 5. Privatsphäre & Sicherheit
+        // 6. Privatsphäre & Sicherheit
         item {
             SettingsSectionHeader("Privatsphäre & Sicherheit")
             SettingsToggleRow(
@@ -378,7 +441,7 @@ fun SettingsScreen(
             HorizontalDivider()
         }
 
-        // 6. Eigene Kategorien verwalten
+        // 7. Eigene Kategorien verwalten
         item {
             SettingsSectionHeader("Eigene Kategorien")
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -462,7 +525,7 @@ fun SettingsScreen(
             HorizontalDivider(modifier = Modifier.padding(top = 10.dp))
         }
 
-        // 7. Eigene Zahlungsmethoden
+        // 8. Eigene Zahlungsmethoden
         item {
             SettingsSectionHeader("Schnellauswahl Zahlungsmethoden")
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -513,7 +576,7 @@ fun SettingsScreen(
             HorizontalDivider(modifier = Modifier.padding(top = 10.dp))
         }
 
-        // 8. Backup, Export & Daten
+        // 9. Backup, Export & Daten
         item {
             SettingsSectionHeader("Offline-Backup & Export")
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {

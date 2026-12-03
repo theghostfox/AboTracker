@@ -61,6 +61,7 @@ data class AppSettings(
     val showSearchBar: Boolean = true,
     val showCategoryFilterRow: Boolean = true,
     val showQuickTemplates: Boolean = true,
+    val showTrialProgressOnCard: Boolean = true,
 
     // Dashboard & Berechnung
     val currency: CurrencyOption = CurrencyOption.EUR,
@@ -70,22 +71,32 @@ data class AppSettings(
     val enableBudgetLimit: Boolean = false,
     val monthlyBudgetLimit: Double = 100.0,
     val enableFreeTrials: Boolean = true,
+    val includePaidTrialsInTotals: Boolean = true,
     val includeTrialsInForecast: Boolean = true,
     val enableSharedCosts: Boolean = true,
     val useMyShareInTotals: Boolean = true,
     val enablePriceHistory: Boolean = true,
     val enableTags: Boolean = true,
-    val enableContractStartDate: Boolean = false,
+    val enableContractStartDate: Boolean = true,
     val showSavingsFromCancelled: Boolean = true,
     val defaultAutoRollover: Boolean = true,
 
-    // Statistik-Module (einzeln an-/abwählbar)
+    // Statistik-Module (Aktuell & Vorschau)
     val statsShowCategoryBreakdown: Boolean = true,
     val statsShowMonthlyForecast: Boolean = true,
     val statsShowPaymentBreakdown: Boolean = true,
     val statsShowTopExpensive: Boolean = true,
     val statsShowSavingsCard: Boolean = true,
     val statsShowTrialSummary: Boolean = true,
+
+    // Statistik-Module (Vergangenheit im Detail)
+    val statsShowPastHistoryTab: Boolean = true,
+    val pastStatsEstimateWithoutStartDate: Boolean = true,
+    val statsPastShowMonthlyChart: Boolean = true,
+    val statsPastShowSubRanking: Boolean = true,
+    val statsPastShowCategoryBreakdown: Boolean = true,
+    val statsPastShowYearlyComparison: Boolean = true,
+    val statsPastShowPriceChanges: Boolean = true,
 
     // Erinnerungen & Fristen
     val notificationsEnabled: Boolean = true,

@@ -58,8 +58,8 @@ object SubTemplates {
                 paymentMethod = "SEPA-Lastschrift",
                 notes = "Mitgliedsnummer: 48291",
                 status = SubStatus.ACTIVE,
-                contractStartDate = today.minusMonths(8),
-                priceHistory = listOf(PriceHistoryEntry(today.minusMonths(2), 29.90, 34.90))
+                contractStartDate = today.minusMonths(10),
+                priceHistory = listOf(PriceHistoryEntry(today.minusMonths(3), 29.90, 34.90))
             ),
             Subscription(
                 name = "Amazon Prime",
@@ -72,32 +72,54 @@ object SubTemplates {
                 paymentMethod = "SEPA-Lastschrift",
                 cancelUrl = "https://www.amazon.de/mc",
                 status = SubStatus.ACTIVE,
-                contractStartDate = today.minusYears(2)
+                contractStartDate = today.minusYears(2).plusMonths(4)
+            ),
+            Subscription(
+                name = "Audible Aktions-Abo",
+                price = 9.95,
+                cycle = BillingCycle.MONTHLY,
+                renewalDate = today.plusMonths(2),
+                trialStartDate = today.minusMonths(1),
+                trialEndDate = today.plusMonths(2),
+                trialPrice = 2.95,
+                trialBillingMode = TrialBillingMode.PER_MONTH,
+                noticePeriodDays = 1,
+                reminderDaysBefore = 5,
+                categoryId = "news",
+                paymentMethod = "SEPA-Lastschrift",
+                notes = "3 Monate vergünstigt für je 2,95 €, danach 9,95 €",
+                status = SubStatus.TRIAL,
+                contractStartDate = today.minusMonths(1)
             ),
             Subscription(
                 name = "Cloud-Backup Pro",
                 price = 9.99,
                 cycle = BillingCycle.MONTHLY,
                 renewalDate = today.plusDays(5),
+                trialStartDate = today.minusDays(9),
                 trialEndDate = today.plusDays(5),
                 trialPrice = 0.0,
+                trialBillingMode = TrialBillingMode.ONCE,
                 noticePeriodDays = 1,
                 reminderDaysBefore = 3,
                 categoryId = "software",
                 paymentMethod = "Kreditkarte",
                 notes = "14-Tage-Testphase – rechtzeitig prüfen!",
-                status = SubStatus.TRIAL
+                status = SubStatus.TRIAL,
+                contractStartDate = today.minusDays(9)
             ),
             Subscription(
                 name = "Streaming-Dienst Alt",
                 price = 12.99,
                 cycle = BillingCycle.MONTHLY,
-                renewalDate = today.plusDays(18),
+                renewalDate = today.minusMonths(2),
                 noticePeriodDays = 1,
                 categoryId = "streaming",
                 paymentMethod = "PayPal",
                 notes = "Bereits gekündigt, spart 155 €/Jahr",
-                status = SubStatus.CANCELLED
+                status = SubStatus.CANCELLED,
+                contractStartDate = today.minusMonths(9),
+                cancelledDate = today.minusMonths(2)
             )
         )
     }
