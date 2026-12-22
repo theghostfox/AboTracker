@@ -28,15 +28,39 @@ enum class CurrencyOption(val code: String, val symbol: String, val label: Strin
 
     fun format(amount: Double, masked: Boolean = false): String {
         if (masked) return "••• $symbol"
-        val nf = NumberFormat.getNumberInstance(Locale.GERMANY).apply {
-            minimumFractionDigits = 2
-            maximumFractionDigits = 2
-        }
+        val number = NUMBER_FORMAT.get()!!.format(amount)
         return when (this) {
-            USD -> "$${nf.format(amount)}"
-            GBP -> "£${nf.format(amount)}"
-            EUR -> "${nf.format(amount)} €"
-            CHF -> "${nf.format(amount)} CHF"
+            USD -> "$$number"
+            GBP -> "£$number"
+            EUR -> "$number €"
+            CHF -> "$number CHF"
+        }
+    }
+
+    companion object {
+        // NumberFormat ist teuer zu erzeugen und nicht threadsicher (UI + ReminderWorker)
+        private val NUMBER_FORMAT = ThreadLocal.withInitial {
+            NumberFormat.getNumberInstance(Locale.GERMANY).apply {
+                minimumFractionDigits = 2
+                maximumFractionDigits = 2
+            }
+        }
+
+        private val AMOUNT_PATTERN = Regex("""\d+(\.\d*)?|\.\d+""")
+
+        /**
+         * Liest einen eingegebenen Betrag („9,99“, „9.99“, „1.234,56“). Liefert null für alles, was
+         * keine nicht-negative Zahl ist – insbesondere auch „NaN“/„Infinity“, die sich nicht als JSON speichern lassen.
+         */
+        fun parseAmount(raw: String): Double? {
+            val text = raw.filterNot { it.isWhitespace() }
+            val normalized = when {
+                ',' in text && '.' in text ->
+                    if (text.lastIndexOf(',') > text.lastIndexOf('.')) text.replace(".", "").replace(',', '.')
+                    else text.replace(",", "")
+                else -> text.replace(',', '.')
+            }
+            return if (AMOUNT_PATTERN.matches(normalized)) normalized.toDoubleOrNull() else null
         }
     }
 }
@@ -83,6 +107,7 @@ data class AppSettings(
 
     // Statistik-Module (Aktuell & Vorschau)
     val statsShowCategoryBreakdown: Boolean = true,
+    val statsShowUpcoming: Boolean = true,
     val statsShowMonthlyForecast: Boolean = true,
     val statsShowPaymentBreakdown: Boolean = true,
     val statsShowTopExpensive: Boolean = true,
@@ -121,8 +146,16 @@ data class AppSettings(
     val categories: List<CustomCategory> = CustomCategory.DEFAULTS,
     val paymentMethods: List<String> = DEFAULT_PAYMENT_METHODS
 ) {
+    /** true, wenn Summen nur den eigenen Anteil geteilter Abos enthalten sollen. */
+    val countMyShareOnly: Boolean get() = enableSharedCosts && useMyShareInTotals
+
+    /** true, wenn vergünstigte Testabos in Summen mitzählen. */
+    val countPaidTrials: Boolean get() = enableFreeTrials && includePaidTrialsInTotals
+
+    /** Kategorie zur ID; Abos gelöschter Kategorien landen unter „Sonstiges“. */
     fun categoryFor(id: String): CustomCategory =
         categories.firstOrNull { it.id == id }
+            ?: categories.firstOrNull { it.id == CustomCategory.FALLBACK_ID }
             ?: categories.lastOrNull()
             ?: CustomCategory.DEFAULTS.last()
 

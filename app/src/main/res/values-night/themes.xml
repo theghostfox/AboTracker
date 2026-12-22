@@ -1,0 +1,4 @@
+<resources>
+    <!-- Verhindert das weiße Aufblitzen beim Start im Dunkelmodus -->
+    <style name="Theme.AboTracker" parent="android:Theme.Material.NoActionBar" />
+</resources>

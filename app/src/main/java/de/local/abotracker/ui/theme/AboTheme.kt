@@ -1,11 +1,19 @@
 package de.local.abotracker.ui.theme
 
+import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
+import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.remember
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.platform.LocalContext
 import de.local.abotracker.model.AccentPreset
 import de.local.abotracker.model.ThemeMode
 
@@ -21,11 +29,32 @@ fun AboTrackerTheme(
         ThemeMode.DARK, ThemeMode.AMOLED -> true
     }
 
-    val accent = Color(accentPreset.seedHex)
+    // Statusleisten-Symbole passend zum App-Theme (nicht zum System-Theme) einfärben
+    val activity = LocalContext.current as? ComponentActivity
+    DisposableEffect(activity, isDark) {
+        activity?.enableEdgeToEdge(
+            statusBarStyle = SystemBarStyle.auto(Color.Transparent.toArgb(), Color.Transparent.toArgb()) { isDark },
+            navigationBarStyle = SystemBarStyle.auto(Color.Transparent.toArgb(), Color.Transparent.toArgb()) { isDark }
+        )
+        onDispose {}
+    }
+
+    // Ein neues ColorScheme-Objekt würde bei jeder Änderung die gesamte Oberfläche neu zeichnen
+    val colorScheme = remember(isDark, themeMode, accentPreset) {
+        createColorScheme(isDark, amoled = themeMode == ThemeMode.AMOLED, accent = Color(accentPreset.seedHex))
+    }
+
+    MaterialTheme(
+        colorScheme = colorScheme,
+        content = content
+    )
+}
+
+private fun createColorScheme(isDark: Boolean, amoled: Boolean, accent: Color): ColorScheme {
     val accentSoftLight = accent.copy(alpha = 0.14f)
     val accentSoftDark = accent.copy(alpha = 0.28f)
 
-    val colorScheme = if (isDark) {
+    return if (isDark) {
         val base = darkColorScheme(
             primary = accent,
             onPrimary = Color.White,
@@ -35,7 +64,7 @@ fun AboTrackerTheme(
             secondaryContainer = Color(0xFF262A34),
             onSecondaryContainer = Color(0xFFE2E8F0)
         )
-        if (themeMode == ThemeMode.AMOLED) {
+        if (amoled) {
             base.copy(
                 background = Color.Black,
                 surface = Color.Black,
@@ -60,9 +89,4 @@ fun AboTrackerTheme(
             onSecondaryContainer = Color(0xFF1E293B)
         )
     }
-
-    MaterialTheme(
-        colorScheme = colorScheme,
-        content = content
-    )
 }

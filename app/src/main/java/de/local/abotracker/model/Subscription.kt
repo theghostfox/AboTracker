@@ -1,54 +1,66 @@
 package de.local.abotracker.model
 
 import java.time.LocalDate
-import java.time.YearMonth
 import java.time.format.DateTimeFormatter
 import java.time.temporal.ChronoUnit
 import java.util.UUID
+import kotlin.math.abs
 
-enum class BillingCycle(val label: String, val shortLabel: String) {
-    WEEKLY("Wöchentlich", "Woche"),
-    MONTHLY("Monatlich", "Monat"),
-    BI_MONTHLY("Alle 2 Monate", "2 Mon."),
-    QUARTERLY("Vierteljährlich", "Quartal"),
-    SEMI_ANNUAL("Halbjährlich", "Halbjahr"),
-    YEARLY("Jährlich", "Jahr");
+enum class BillingCycle(
+    val label: String,
+    val shortLabel: String,
+    private val months: Long,
+    private val days: Long,
+    private val chargesPerYear: Double
+) {
+    WEEKLY("Wöchentlich", "Woche", 0, 7, 52.0),
+    FOUR_WEEKLY("Alle 4 Wochen", "4 Wo.", 0, 28, 13.0),
+    MONTHLY("Monatlich", "Monat", 1, 0, 12.0),
+    BI_MONTHLY("Alle 2 Monate", "2 Mon.", 2, 0, 6.0),
+    QUARTERLY("Vierteljährlich", "Quartal", 3, 0, 4.0),
+    SEMI_ANNUAL("Halbjährlich", "Halbjahr", 6, 0, 2.0),
+    YEARLY("Jährlich", "Jahr", 12, 0, 1.0),
+    BIENNIAL("Alle 2 Jahre", "2 Jahre", 24, 0, 0.5);
 
-    fun advance(date: LocalDate): LocalDate = when (this) {
-        WEEKLY -> date.plusWeeks(1)
-        MONTHLY -> date.plusMonths(1)
-        BI_MONTHLY -> date.plusMonths(2)
-        QUARTERLY -> date.plusMonths(3)
-        SEMI_ANNUAL -> date.plusMonths(6)
-        YEARLY -> date.plusYears(1)
+    /**
+     * n-ter Termin ab [anchor] (n darf negativ sein). Wird bewusst immer vom Ankerdatum aus berechnet:
+     * schrittweises Addieren würde aus dem 31.01. über den 28.02. dauerhaft den 28. machen.
+     */
+    fun occurrence(anchor: LocalDate, n: Long): LocalDate =
+        if (months > 0) anchor.plusMonths(months * n) else anchor.plusDays(days * n)
+
+    /** Index des ersten Termins, der am oder nach [date] liegt (auch negativ, falls [date] vor [anchor] liegt). */
+    fun firstIndexOnOrAfter(anchor: LocalDate, date: LocalDate): Long {
+        val estimate = if (months > 0) {
+            Math.floorDiv(ChronoUnit.MONTHS.between(anchor, date), months)
+        } else {
+            Math.floorDiv(ChronoUnit.DAYS.between(anchor, date), days)
+        }
+        var n = estimate - 1
+        while (occurrence(anchor, n).isBefore(date)) n++
+        return n
     }
 
-    fun retreat(date: LocalDate): LocalDate = when (this) {
-        WEEKLY -> date.minusWeeks(1)
-        MONTHLY -> date.minusMonths(1)
-        BI_MONTHLY -> date.minusMonths(2)
-        QUARTERLY -> date.minusMonths(3)
-        SEMI_ANNUAL -> date.minusMonths(6)
-        YEARLY -> date.minusYears(1)
+    fun firstOnOrAfter(anchor: LocalDate, date: LocalDate): LocalDate =
+        occurrence(anchor, firstIndexOnOrAfter(anchor, date))
+
+    /** Alle Termine im Zeitraum [from, to] (beide inklusive), aufsteigend sortiert. */
+    fun occurrencesBetween(anchor: LocalDate, from: LocalDate, to: LocalDate): List<LocalDate> {
+        if (from.isAfter(to)) return emptyList()
+        val result = mutableListOf<LocalDate>()
+        var n = firstIndexOnOrAfter(anchor, from)
+        var date = occurrence(anchor, n)
+        while (!date.isAfter(to)) {
+            result.add(date)
+            n++
+            date = occurrence(anchor, n)
+        }
+        return result
     }
 
-    fun toMonthly(price: Double): Double = when (this) {
-        WEEKLY -> price * 52.0 / 12.0
-        MONTHLY -> price
-        BI_MONTHLY -> price / 2.0
-        QUARTERLY -> price / 3.0
-        SEMI_ANNUAL -> price / 6.0
-        YEARLY -> price / 12.0
-    }
+    fun toMonthly(price: Double): Double = toYearly(price) / 12.0
 
-    fun toYearly(price: Double): Double = when (this) {
-        WEEKLY -> price * 52.0
-        MONTHLY -> price * 12.0
-        BI_MONTHLY -> price * 6.0
-        QUARTERLY -> price * 4.0
-        SEMI_ANNUAL -> price * 2.0
-        YEARLY -> price
-    }
+    fun toYearly(price: Double): Double = price * chargesPerYear
 }
 
 enum class SubStatus(val label: String) {
@@ -64,18 +76,12 @@ enum class TrialBillingMode(val label: String, val shortLabel: String) {
     PER_WEEK("Pro Woche", "Woche"),
     SAME_AS_CYCLE("Wie Normal-Intervall", "Zyklus");
 
-    fun advance(date: LocalDate, regularCycle: BillingCycle): LocalDate = when (this) {
-        PER_MONTH -> date.plusMonths(1)
-        PER_WEEK -> date.plusWeeks(1)
-        SAME_AS_CYCLE -> regularCycle.advance(date)
-        ONCE -> date.plusYears(100)
-    }
-
-    fun retreat(date: LocalDate, regularCycle: BillingCycle): LocalDate = when (this) {
-        PER_MONTH -> date.minusMonths(1)
-        PER_WEEK -> date.minusWeeks(1)
-        SAME_AS_CYCLE -> regularCycle.retreat(date)
-        ONCE -> date.minusYears(100)
+    /** Zahlungsrhythmus während der Testphase oder null bei einmaliger Zahlung. */
+    fun toCycle(regularCycle: BillingCycle): BillingCycle? = when (this) {
+        PER_MONTH -> BillingCycle.MONTHLY
+        PER_WEEK -> BillingCycle.WEEKLY
+        SAME_AS_CYCLE -> regularCycle
+        ONCE -> null
     }
 }
 
@@ -85,6 +91,8 @@ data class CustomCategory(
     val colorHex: Long
 ) {
     companion object {
+        const val FALLBACK_ID = "other"
+
         val DEFAULTS = listOf(
             CustomCategory("streaming", "Streaming", 0xFFE53935),
             CustomCategory("software", "Software & KI", 0xFF1E88E5),
@@ -93,7 +101,7 @@ data class CustomCategory(
             CustomCategory("gaming", "Gaming", 0xFF8E24AA),
             CustomCategory("finance", "Finanzen & Versicherungen", 0xFFFB8C00),
             CustomCategory("news", "Medien & News", 0xFF6D4C41),
-            CustomCategory("other", "Sonstiges", 0xFF546E7A)
+            CustomCategory(FALLBACK_ID, "Sonstiges", 0xFF546E7A)
         )
 
         val PALETTE = listOf(
@@ -111,7 +119,16 @@ data class PriceHistoryEntry(
     val newPrice: Double
 )
 
-data class HistoricalCharge(
+/** Zeitraum, in dem ein Abo pausiert war ([end] exklusiv, null = noch pausiert). */
+data class PausePeriod(
+    val start: LocalDate,
+    val end: LocalDate? = null
+) {
+    fun contains(date: LocalDate): Boolean = !date.isBefore(start) && (end == null || date.isBefore(end))
+}
+
+/** Eine einzelne (vergangene oder erwartete) Abbuchung. */
+data class Charge(
     val subscription: Subscription,
     val date: LocalDate,
     val amount: Double,
@@ -144,19 +161,15 @@ data class Subscription(
     // Start- & Kündigungsdatum sowie Preis-Historie
     val contractStartDate: LocalDate? = null,
     val cancelledDate: LocalDate? = null,
-    val priceHistory: List<PriceHistoryEntry> = emptyList()
+    val priceHistory: List<PriceHistoryEntry> = emptyList(),
+    val pausePeriods: List<PausePeriod> = emptyList()
 ) {
-    fun effectivePrice(useMyShare: Boolean): Double {
-        val divisor = if (useMyShare && sharedCount > 1) sharedCount.toDouble() else 1.0
-        return price / divisor
-    }
+    private fun shareDivisor(useMyShare: Boolean): Double =
+        if (useMyShare && sharedCount > 1) sharedCount.toDouble() else 1.0
 
-    fun effectiveTrialPrice(useMyShare: Boolean): Double {
-        val divisor = if (useMyShare && sharedCount > 1) sharedCount.toDouble() else 1.0
-        return trialPrice / divisor
-    }
+    fun effectivePrice(useMyShare: Boolean): Double = price / shareDivisor(useMyShare)
 
-    fun isPaidTrial(): Boolean = status == SubStatus.TRIAL && trialPrice > 0.0
+    fun effectiveTrialPrice(useMyShare: Boolean): Double = trialPrice / shareDivisor(useMyShare)
 
     fun trialDurationDays(): Long? {
         val start = trialStartDate ?: contractStartDate ?: return null
@@ -203,14 +216,10 @@ data class Subscription(
         if (trialPrice <= 0.0) return 0.0
         val unit = effectiveTrialPrice(useMyShare)
         return when (trialBillingMode) {
-            TrialBillingMode.PER_MONTH -> unit
-            TrialBillingMode.PER_WEEK -> unit * 52.0 / 12.0
-            TrialBillingMode.SAME_AS_CYCLE -> cycle.toMonthly(unit)
             TrialBillingMode.ONCE -> unit / trialDurationMonthsApprox()
+            else -> (trialBillingMode.toCycle(cycle) ?: cycle).toMonthly(unit)
         }
     }
-
-    fun trialYearlyCost(useMyShare: Boolean): Double = trialMonthlyCost(useMyShare) * 12.0
 
     fun monthlyCost(useMyShare: Boolean): Double = cycle.toMonthly(effectivePrice(useMyShare))
 
@@ -228,24 +237,12 @@ data class Subscription(
     fun currentYearlyCost(useMyShare: Boolean, includePaidTrials: Boolean): Double =
         currentMonthlyCost(useMyShare, includePaidTrials) * 12.0
 
-    fun currentDailyCost(useMyShare: Boolean, includePaidTrials: Boolean): Double =
-        currentYearlyCost(useMyShare, includePaidTrials) / 365.0
-
-    fun currentWeeklyCost(useMyShare: Boolean, includePaidTrials: Boolean): Double =
-        currentYearlyCost(useMyShare, includePaidTrials) / 52.0
-
     fun effectiveRenewalDate(today: LocalDate = LocalDate.now()): LocalDate {
         if (status == SubStatus.TRIAL) {
             return trialEndDate ?: renewalDate
         }
-        if (status != SubStatus.ACTIVE || !autoRollover) return renewalDate
-        var date = renewalDate
-        var guard = 0
-        while (date.isBefore(today) && guard < 1000) {
-            date = cycle.advance(date)
-            guard++
-        }
-        return date
+        if (status != SubStatus.ACTIVE || !autoRollover || !renewalDate.isBefore(today)) return renewalDate
+        return cycle.firstOnOrAfter(renewalDate, today)
     }
 
     /**
@@ -255,31 +252,31 @@ data class Subscription(
         if (status != SubStatus.TRIAL || trialPrice <= 0.0) return null
         val tEnd = trialEndDate ?: renewalDate
         val tStart = trialStartDate ?: contractStartDate ?: today
-        if (trialBillingMode == TrialBillingMode.ONCE) {
-            return if (!tStart.isBefore(today) && tStart.isBefore(tEnd)) tStart else null
+        val trialCycle = trialBillingMode.toCycle(cycle)
+        val next = when {
+            !tStart.isBefore(today) -> tStart
+            trialCycle == null -> return null
+            else -> trialCycle.firstOnOrAfter(tStart, today)
         }
-        var cursor = tStart
-        var guard = 0
-        while (cursor.isBefore(today) && cursor.isBefore(tEnd) && guard < 500) {
-            cursor = trialBillingMode.advance(cursor, cycle)
-            guard++
-        }
-        return if (cursor.isBefore(tEnd)) cursor else null
+        return next.takeIf { it.isBefore(tEnd) }
     }
 
-    fun cancellationDeadline(today: LocalDate = LocalDate.now()): LocalDate {
-        val base = effectiveRenewalDate(today)
-        return base.minusDays(noticePeriodDays.toLong())
-    }
+    fun cancellationDeadline(today: LocalDate = LocalDate.now()): LocalDate =
+        effectiveRenewalDate(today).minusDays(noticePeriodDays.toLong())
 
+    /**
+     * Nächster Kündigungstermin, der tatsächlich noch erreichbar ist. Bei Fristen, die länger als das
+     * Zahlungsintervall sind (z. B. monatlich mit 90 Tagen), werden entsprechend viele Intervalle übersprungen.
+     */
     fun nextUpcomingDeadline(today: LocalDate = LocalDate.now()): LocalDate {
         val current = cancellationDeadline(today)
-        return if (current.isBefore(today) && status == SubStatus.ACTIVE) {
-            cycle.advance(effectiveRenewalDate(today)).minusDays(noticePeriodDays.toLong())
-        } else {
-            current
-        }
+        if (status != SubStatus.ACTIVE || !current.isBefore(today)) return current
+        val notice = noticePeriodDays.toLong()
+        return cycle.firstOnOrAfter(renewalDate, today.plusDays(notice)).minusDays(notice)
     }
+
+    fun daysUntilNextDeadline(today: LocalDate = LocalDate.now()): Long =
+        ChronoUnit.DAYS.between(today, nextUpcomingDeadline(today))
 
     fun daysUntilRenewal(today: LocalDate = LocalDate.now()): Long =
         ChronoUnit.DAYS.between(today, effectiveRenewalDate(today))
@@ -300,7 +297,7 @@ data class Subscription(
      * Rekonstruiert den regulären Einzelpreis an einem historischen Datum anhand der Preis-Historie.
      */
     fun priceAtDate(date: LocalDate, useMyShare: Boolean): Double {
-        val divisor = if (useMyShare && sharedCount > 1) sharedCount.toDouble() else 1.0
+        val divisor = shareDivisor(useMyShare)
         if (priceHistory.isEmpty()) return price / divisor
         val sorted = priceHistory.sortedBy { it.date }
         var historicalPrice = sorted.first().oldPrice
@@ -315,82 +312,74 @@ data class Subscription(
     }
 
     /**
-     * Berechnet die voraussichtlichen Abbuchungen dieses Abos in einem zukünftigen/aktuellen Monat.
+     * Ermittelt die voraussichtlichen Abbuchungen dieses Abos im Zeitraum [from, to] (frühestens ab [today]).
      * Unterstützt mehr-monatige vergünstigte Testphasen + nahtlosen Übergang in den Normalpreis.
      */
-    fun projectedChargeInMonth(
-        month: YearMonth,
+    fun upcomingCharges(
+        from: LocalDate,
+        to: LocalDate,
         today: LocalDate,
         useMyShare: Boolean,
         includeTrials: Boolean,
         includePaidTrials: Boolean = true
-    ): Double {
-        if (status == SubStatus.PAUSED || status == SubStatus.CANCELLED) return 0.0
-
-        val startOfMonth = month.atDay(1)
-        val endOfMonth = month.atEndOfMonth()
-        val effectiveStart = if (startOfMonth.isBefore(today)) today else startOfMonth
-        if (effectiveStart.isAfter(endOfMonth)) return 0.0
-
-        var total = 0.0
-
-        if (status == SubStatus.TRIAL) {
-            val tEnd = trialEndDate ?: renewalDate
-            // 1. Zahlungen während der Testphase (vor tEnd)
-            if (includePaidTrials && trialPrice > 0.0) {
-                val unitTrial = effectiveTrialPrice(useMyShare)
-                val tStart = trialStartDate ?: contractStartDate ?: today
-                if (trialBillingMode == TrialBillingMode.ONCE) {
-                    if (!tStart.isBefore(effectiveStart) && !tStart.isAfter(endOfMonth) && tStart.isBefore(tEnd)) {
-                        total += unitTrial
-                    }
-                } else {
-                    var cursor = tStart
-                    var guard = 0
-                    while (cursor.isBefore(tEnd) && !cursor.isAfter(endOfMonth) && guard < 500) {
-                        if (!cursor.isBefore(effectiveStart)) {
-                            total += unitTrial
-                        }
-                        cursor = trialBillingMode.advance(cursor, cycle)
-                        guard++
-                    }
-                }
-            }
-            // 2. Reguläre Zahlungen nach Ende der Testphase (ab tEnd)
-            if (includeTrials) {
-                val unitRegular = effectivePrice(useMyShare)
-                var cursor = tEnd
-                var guard = 0
-                while (!cursor.isAfter(endOfMonth) && guard < 1000) {
-                    if (!cursor.isBefore(effectiveStart)) {
-                        total += unitRegular
-                    }
-                    cursor = cycle.advance(cursor)
-                    guard++
-                }
-            }
-            return total
-        }
-
-        // Aktives Abo
+    ): List<Charge> {
+        if (status == SubStatus.PAUSED || status == SubStatus.CANCELLED) return emptyList()
+        val start = laterOf(from, today)
+        if (start.isAfter(to)) return emptyList()
         val unitPrice = effectivePrice(useMyShare)
-        var cursor = effectiveRenewalDate(today)
-        var guard = 0
-        while (!cursor.isAfter(endOfMonth) && guard < 1000) {
-            if (!cursor.isBefore(effectiveStart)) {
-                total += unitPrice
-            }
-            cursor = cycle.advance(cursor)
-            guard++
+
+        if (status == SubStatus.ACTIVE) {
+            return regularCharges(renewalDate, start, to) { unitPrice }
         }
-        return total
+
+        val tEnd = trialEndDate ?: renewalDate
+        val duringTrial = if (includePaidTrials) {
+            trialCharges(trialStartDate ?: contractStartDate ?: today, tEnd, start, to, useMyShare)
+        } else emptyList()
+        val afterTrial = if (includeTrials) regularCharges(tEnd, start, to) { unitPrice } else emptyList()
+        return duringTrial + afterTrial
     }
 
     private fun earlierOf(a: LocalDate, b: LocalDate): LocalDate = if (a.isBefore(b)) a else b
 
+    private fun laterOf(a: LocalDate, b: LocalDate): LocalDate = if (a.isAfter(b)) a else b
+
+    /** Reguläre Zahlungen im Zeitraum [from, to], frühestens ab [anchor], zum jeweils von [unitPrice] gelieferten Preis. */
+    private fun regularCharges(
+        anchor: LocalDate,
+        from: LocalDate,
+        to: LocalDate,
+        unitPrice: (LocalDate) -> Double
+    ): List<Charge> =
+        cycle.occurrencesBetween(anchor, laterOf(anchor, from), to).map { date ->
+            Charge(this, date, unitPrice(date), isTrialCharge = false, isEstimated = false)
+        }
+
+    /** Testpreis-Zahlungen im Zeitraum [from, to] ab [tStart], strikt vor [tEnd]. */
+    private fun trialCharges(
+        tStart: LocalDate,
+        tEnd: LocalDate,
+        from: LocalDate,
+        to: LocalDate,
+        useMyShare: Boolean
+    ): List<Charge> {
+        if (trialPrice <= 0.0) return emptyList()
+        val start = laterOf(tStart, from)
+        val end = earlierOf(to, tEnd.minusDays(1))
+        val trialCycle = trialBillingMode.toCycle(cycle)
+        val dates = when {
+            start.isAfter(end) -> emptyList()
+            trialCycle != null -> trialCycle.occurrencesBetween(tStart, start, end)
+            start == tStart -> listOf(tStart)
+            else -> emptyList()
+        }
+        val unit = effectiveTrialPrice(useMyShare)
+        return dates.map { Charge(this, it, unit, isTrialCharge = true, isEstimated = false) }
+    }
+
     /**
-     * Rekonstruiert alle historischen Abbuchungen dieses Abos im Zeitraum [from, to].
-     * Nutzt Vertragsbeginn, Testphasen-Daten, Preis-Historie und Kündigungsdatum.
+     * Rekonstruiert alle historischen Abbuchungen dieses Abos im Zeitraum [from, to], aufsteigend nach Datum.
+     * Nutzt Vertragsbeginn, Testphasen-Daten, Preis-Historie, Pausen und Kündigungsdatum.
      */
     fun historicalCharges(
         from: LocalDate,
@@ -398,148 +387,106 @@ data class Subscription(
         today: LocalDate = LocalDate.now(),
         useMyShare: Boolean = true,
         estimateIfNoStartDate: Boolean = true
-    ): List<HistoricalCharge> {
-        val upperLimit = earlierOf(to, today)
-        if (from.isAfter(upperLimit)) return emptyList()
-
-        val stopDate = when (status) {
-            SubStatus.CANCELLED -> {
-                val endRef = cancelledDate ?: renewalDate
-                earlierOf(upperLimit, endRef)
-            }
-            else -> upperLimit
-        }
+    ): List<Charge> {
+        var stopDate = earlierOf(to, today)
+        if (status == SubStatus.CANCELLED) stopDate = earlierOf(stopDate, cancelledDate ?: renewalDate)
         if (from.isAfter(stopDate)) return emptyList()
 
-        val result = mutableListOf<HistoricalCharge>()
-
-        // Fall 1: Exaktes Startdatum (Vertragsbeginn oder Testphasen-Start) vorhanden
-        val knownStart = contractStartDate ?: if (status == SubStatus.TRIAL) trialStartDate else null
-        if (knownStart != null) {
-            if (knownStart.isAfter(stopDate)) return emptyList()
-
-            val hasTrialWindow = (trialStartDate != null || status == SubStatus.TRIAL) &&
-                (trialEndDate != null || status == SubStatus.TRIAL)
-
-            if (hasTrialWindow) {
-                val tStart = trialStartDate ?: knownStart
-                val tEnd = trialEndDate ?: renewalDate
-
-                // 1a. Zahlungen während der Testphase (strikt vor tEnd)
-                if (trialPrice > 0.0 && !tStart.isAfter(stopDate)) {
-                    val unitTrial = effectiveTrialPrice(useMyShare)
-                    if (trialBillingMode == TrialBillingMode.ONCE) {
-                        if (!tStart.isBefore(from) && !tStart.isAfter(stopDate)) {
-                            result.add(HistoricalCharge(this, tStart, unitTrial, isTrialCharge = true, isEstimated = false))
-                        }
-                    } else {
-                        var cursor = tStart
-                        var guard = 0
-                        while (cursor.isBefore(tEnd) && !cursor.isAfter(stopDate) && guard < 1000) {
-                            if (!cursor.isBefore(from)) {
-                                result.add(HistoricalCharge(this, cursor, unitTrial, isTrialCharge = true, isEstimated = false))
-                            }
-                            cursor = trialBillingMode.advance(cursor, cycle)
-                            guard++
-                        }
-                    }
-                }
-
-                // 1b. Reguläre Zahlungen ab tEnd (falls inzwischen aktiv oder danach gekündigt)
-                if (status != SubStatus.TRIAL && !tEnd.isAfter(stopDate)) {
-                    var cursor = tEnd
-                    var guard = 0
-                    while (!cursor.isAfter(stopDate) && guard < 1000) {
-                        if (!cursor.isBefore(from)) {
-                            result.add(
-                                HistoricalCharge(
-                                    subscription = this,
-                                    date = cursor,
-                                    amount = priceAtDate(cursor, useMyShare),
-                                    isTrialCharge = false,
-                                    isEstimated = false
-                                )
-                            )
-                        }
-                        cursor = cycle.advance(cursor)
-                        guard++
-                    }
-                }
-            } else {
-                // Reguläres Abo ab knownStart
-                var cursor: LocalDate = knownStart
-                var guard = 0
-                while (!cursor.isAfter(stopDate) && guard < 1000) {
-                    if (!cursor.isBefore(from)) {
-                        result.add(
-                            HistoricalCharge(
-                                subscription = this,
-                                date = cursor,
-                                amount = priceAtDate(cursor, useMyShare),
-                                isTrialCharge = false,
-                                isEstimated = false
-                            )
-                        )
-                    }
-                    cursor = cycle.advance(cursor)
-                    guard++
-                }
-            }
-            return result
+        val knownStart = contractStartDate ?: trialStartDate.takeIf { status == SubStatus.TRIAL }
+        val charges = when {
+            knownStart != null -> knownCharges(knownStart, from, stopDate, useMyShare)
+            estimateIfNoStartDate -> estimatedCharges(from, stopDate, today, useMyShare)
+            else -> emptyList()
         }
+        return if (pausePeriods.isEmpty()) charges
+        else charges.filterNot { charge -> pausePeriods.any { it.contains(charge.date) } }
+    }
 
-        // Fall 2: Kein Startdatum gesetzt -> optional rückwärts vom Verlängerungsdatum schätzen
-        if (!estimateIfNoStartDate) return emptyList()
+    /** Fall 1: Exaktes Startdatum (Vertragsbeginn oder Testphasen-Start) vorhanden. */
+    private fun knownCharges(
+        knownStart: LocalDate,
+        from: LocalDate,
+        stopDate: LocalDate,
+        useMyShare: Boolean
+    ): List<Charge> {
+        val historicalPrice = { date: LocalDate -> priceAtDate(date, useMyShare) }
+        val hasTrialWindow = status == SubStatus.TRIAL || (trialStartDate != null && trialEndDate != null)
+        if (!hasTrialWindow) return regularCharges(knownStart, from, stopDate, historicalPrice)
 
-        if (status == SubStatus.TRIAL) {
-            if (trialPrice <= 0.0) return emptyList()
+        val tEnd = trialEndDate ?: renewalDate
+        val duringTrial = trialCharges(trialStartDate ?: knownStart, tEnd, from, stopDate, useMyShare)
+        // Reguläre Zahlungen ab tEnd (falls inzwischen aktiv oder danach gekündigt)
+        val afterTrial = if (status != SubStatus.TRIAL) regularCharges(tEnd, from, stopDate, historicalPrice) else emptyList()
+        return duringTrial + afterTrial
+    }
+
+    /** Fall 2: Kein Startdatum gesetzt -> rückwärts vom Verlängerungs- bzw. Testende-Datum schätzen. */
+    private fun estimatedCharges(
+        from: LocalDate,
+        stopDate: LocalDate,
+        today: LocalDate,
+        useMyShare: Boolean
+    ): List<Charge> = when (status) {
+        SubStatus.TRIAL -> {
             val tEnd = trialEndDate ?: renewalDate
-            val unitTrial = effectiveTrialPrice(useMyShare)
-            if (trialBillingMode == TrialBillingMode.ONCE) {
-                val approxDate = earlierOf(stopDate, tEnd.minusMonths(1))
-                if (!approxDate.isBefore(from) && !approxDate.isAfter(stopDate)) {
-                    result.add(HistoricalCharge(this, approxDate, unitTrial, isTrialCharge = true, isEstimated = true))
-                }
-            } else {
-                var cursor = trialBillingMode.retreat(tEnd, cycle)
-                var guard = 0
-                while (!cursor.isBefore(from) && guard < 500) {
-                    if (!cursor.isAfter(stopDate)) {
-                        result.add(HistoricalCharge(this, cursor, unitTrial, isTrialCharge = true, isEstimated = true))
-                    }
-                    cursor = trialBillingMode.retreat(cursor, cycle)
-                    guard++
-                }
+            val trialCycle = trialBillingMode.toCycle(cycle)
+            val dates = when {
+                trialPrice <= 0.0 -> emptyList()
+                trialCycle != null -> trialCycle.occurrencesBetween(tEnd, from, earlierOf(stopDate, tEnd.minusDays(1)))
+                else -> listOf(earlierOf(stopDate, tEnd.minusMonths(1))).filterNot { it.isBefore(from) }
             }
-            return result.sortedBy { it.date }
+            val unit = effectiveTrialPrice(useMyShare)
+            dates.map { Charge(this, it, unit, isTrialCharge = true, isEstimated = true) }
         }
 
-        if (status == SubStatus.PAUSED) return emptyList()
+        // Pausenbeginn unbekannt -> keine sinnvolle Schätzung möglich
+        SubStatus.PAUSED -> if (pausePeriods.isEmpty()) emptyList() else estimatedRegular(from, stopDate, today, useMyShare)
 
-        // Rückwärts vom nächsten Verlängerungsdatum gehen
-        var cursor = effectiveRenewalDate(today)
-        var guard = 0
-        while (cursor.isAfter(stopDate) && guard < 1000) {
-            cursor = cycle.retreat(cursor)
-            guard++
-        }
-        while (!cursor.isBefore(from) && guard < 2000) {
-            if (!cursor.isAfter(stopDate)) {
-                result.add(
-                    HistoricalCharge(
-                        subscription = this,
-                        date = cursor,
-                        amount = priceAtDate(cursor, useMyShare),
-                        isTrialCharge = false,
-                        isEstimated = true
-                    )
-                )
-            }
-            cursor = cycle.retreat(cursor)
-            guard++
+        SubStatus.ACTIVE, SubStatus.CANCELLED -> estimatedRegular(from, stopDate, today, useMyShare)
+    }
+
+    private fun estimatedRegular(from: LocalDate, stopDate: LocalDate, today: LocalDate, useMyShare: Boolean): List<Charge> =
+        cycle.occurrencesBetween(renewalDate, from, earlierOf(stopDate, effectiveRenewalDate(today))).map { date ->
+            Charge(this, date, priceAtDate(date, useMyShare), isTrialCharge = false, isEstimated = true)
         }
 
-        return result.sortedBy { it.date }
+    /** Übernimmt ein (Test-)Abo als aktiv. Die erste reguläre Zahlung ist am Ende der Testphase fällig. */
+    fun convertedToActive(today: LocalDate = LocalDate.now()): Subscription {
+        val end = trialEndDate ?: renewalDate
+        return copy(
+            status = SubStatus.ACTIVE,
+            renewalDate = if (end.isBefore(today)) cycle.firstOnOrAfter(end, today) else end,
+            contractStartDate = contractStartDate ?: trialStartDate ?: today
+        )
+    }
+
+    /** Öffnet bzw. schließt den aktuellen Pausen-Zeitraum passend zum Status. */
+    fun withPauseTracking(today: LocalDate = LocalDate.now()): Subscription {
+        val open = pausePeriods.any { it.end == null }
+        return when {
+            status == SubStatus.PAUSED && !open -> copy(pausePeriods = pausePeriods + PausePeriod(today))
+            status != SubStatus.PAUSED && open -> copy(
+                pausePeriods = pausePeriods
+                    .map { if (it.end == null) it.copy(end = today) else it }
+                    .filterNot { it.start == it.end }
+            )
+            else -> this
+        }
+    }
+
+    /**
+     * Setzt einen neuen Preis und protokolliert ihn. Mehrere Änderungen am selben Tag
+     * (z. B. Tippfehler korrigiert) werden zu einem Eintrag zusammengefasst.
+     */
+    fun withPrice(newPrice: Double, today: LocalDate = LocalDate.now(), logHistory: Boolean = true): Subscription {
+        // Der Editor zeigt 2 Nachkommastellen -> reine Rundungsdifferenzen sind keine Preisänderung
+        if (abs(price - newPrice) < 0.005) return this
+        if (!logHistory) return copy(price = newPrice)
+        val sameDay = priceHistory.lastOrNull()?.takeIf { it.date == today }
+        val base = if (sameDay != null) priceHistory.dropLast(1) else priceHistory
+        val oldPrice = sameDay?.oldPrice ?: price
+        val history = if (abs(oldPrice - newPrice) < 0.005) base else base + PriceHistoryEntry(today, oldPrice, newPrice)
+        return copy(price = newPrice, priceHistory = history)
     }
 
     /**

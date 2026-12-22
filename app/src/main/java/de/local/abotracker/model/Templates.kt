@@ -23,6 +23,7 @@ object SubTemplates {
         SubTemplate("X Premium", 9.52, BillingCycle.MONTHLY, 1, "software", "https://x.com/settings"),
         SubTemplate("Fitnessstudio", 34.90, BillingCycle.MONTHLY, 30, "fitness"),
         SubTemplate("Mobilfunkvertrag", 19.99, BillingCycle.MONTHLY, 30, "telecom"),
+        SubTemplate("Prepaid-Tarif", 9.99, BillingCycle.FOUR_WEEKLY, 1, "telecom"),
         SubTemplate("Internet / DSL", 39.99, BillingCycle.MONTHLY, 30, "telecom"),
         SubTemplate("PlayStation Plus", 71.99, BillingCycle.YEARLY, 1, "gaming"),
         SubTemplate("Haftpflichtversicherung", 54.00, BillingCycle.YEARLY, 90, "finance")

@@ -12,6 +12,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -30,6 +31,9 @@ private enum class StatsSubTab(val label: String) {
     PAST("Vergangenheit")
 }
 
+/** Zeitraum der Liste „Nächste Abbuchungen“. */
+private const val UPCOMING_DAYS = 30L
+
 private enum class PastRange(val label: String) {
     MONTHS_3("3 Monate"),
     MONTHS_6("6 Monate"),
@@ -43,14 +47,13 @@ private enum class PastRange(val label: String) {
 fun StatisticsScreen(
     subscriptions: List<Subscription>,
     settings: AppSettings,
+    today: LocalDate,
     privacyRevealed: Boolean,
     onEnableContractStartDate: () -> Unit
 ) {
-    var selectedSubTab by remember { mutableStateOf(StatsSubTab.OVERVIEW) }
+    var chosenSubTab by rememberSaveable { mutableStateOf(StatsSubTab.OVERVIEW) }
     val showPastTab = settings.statsShowPastHistoryTab
-    if (!showPastTab && selectedSubTab == StatsSubTab.PAST) {
-        selectedSubTab = StatsSubTab.OVERVIEW
-    }
+    val selectedSubTab = if (showPastTab) chosenSubTab else StatsSubTab.OVERVIEW
 
     Column(modifier = Modifier.fillMaxSize()) {
         if (showPastTab) {
@@ -63,7 +66,7 @@ fun StatisticsScreen(
                 StatsSubTab.entries.forEach { tab ->
                     FilterChip(
                         selected = selectedSubTab == tab,
-                        onClick = { selectedSubTab = tab },
+                        onClick = { chosenSubTab = tab },
                         label = { Text(tab.label) },
                         leadingIcon = {
                             Icon(
@@ -82,12 +85,14 @@ fun StatisticsScreen(
             StatsSubTab.OVERVIEW -> CurrentAndForecastStats(
                 subscriptions = subscriptions,
                 settings = settings,
+                today = today,
                 privacyRevealed = privacyRevealed
             )
 
             StatsSubTab.PAST -> PastDetailStatistics(
                 subscriptions = subscriptions,
                 settings = settings,
+                today = today,
                 privacyRevealed = privacyRevealed,
                 onEnableContractStartDate = onEnableContractStartDate
             )
@@ -99,12 +104,12 @@ fun StatisticsScreen(
 private fun CurrentAndForecastStats(
     subscriptions: List<Subscription>,
     settings: AppSettings,
+    today: LocalDate,
     privacyRevealed: Boolean
 ) {
-    val today = LocalDate.now()
     val masked = settings.privacyModeBlurPrices && !privacyRevealed
-    val useShare = settings.enableSharedCosts && settings.useMyShareInTotals
-    val includePaidTrials = settings.enableFreeTrials && settings.includePaidTrialsInTotals
+    val useShare = settings.countMyShareOnly
+    val includePaidTrials = settings.countPaidTrials
     val cur = settings.currency
 
     val activeSubs = remember(subscriptions) { subscriptions.filter { it.status == SubStatus.ACTIVE } }
@@ -130,9 +135,8 @@ private fun CurrentAndForecastStats(
 
     val categoryStats = remember(countedSubs, settings.categories, useShare, includePaidTrials) {
         countedSubs
-            .groupBy { it.categoryId }
-            .map { (catId, list) ->
-                val cat = settings.categoryFor(catId)
+            .groupBy { settings.categoryFor(it.categoryId) }
+            .map { (cat, list) ->
                 Triple(cat, list.sumOf { it.currentMonthlyCost(useShare, includePaidTrials) }, list.size)
             }
             .sortedByDescending { it.second }
@@ -147,17 +151,24 @@ private fun CurrentAndForecastStats(
             .sortedByDescending { it.second }
     }
 
-    val forecastMonths = remember(subscriptions, useShare, settings.includeTrialsInForecast, includePaidTrials) {
-        val currentYm = YearMonth.from(today)
-        (0 until 12).map { offset ->
-            val ym = currentYm.plusMonths(offset.toLong())
-            val amount = subscriptions.sumOf {
-                it.projectedChargeInMonth(ym, today, useShare, settings.includeTrialsInForecast, includePaidTrials)
-            }
-            ym to amount
+    val includeTrials = settings.enableFreeTrials && settings.includeTrialsInForecast
+    val forecastCharges = remember(subscriptions, today, useShare, includeTrials, includePaidTrials) {
+        val until = YearMonth.from(today).plusMonths(11).atEndOfMonth()
+        subscriptions
+            .flatMap { it.upcomingCharges(today, until, today, useShare, includeTrials, includePaidTrials) }
+            .sortedBy { it.date }
+    }
+    val forecastMonths = remember(forecastCharges) {
+        val totals = forecastCharges.groupingBy { YearMonth.from(it.date) }.fold(0.0) { sum, charge -> sum + charge.amount }
+        (0L until 12L).map { offset ->
+            val ym = YearMonth.from(today).plusMonths(offset)
+            ym to (totals[ym] ?: 0.0)
         }
     }
     val forecastTotal12M = forecastMonths.sumOf { it.second }
+    val upcomingCharges = remember(forecastCharges) {
+        forecastCharges.takeWhile { !it.date.isAfter(today.plusDays(UPCOMING_DAYS)) }
+    }
 
     val topExpensive = remember(countedSubs, useShare, includePaidTrials) {
         countedSubs.sortedByDescending { it.currentMonthlyCost(useShare, includePaidTrials) }.take(5)
@@ -268,6 +279,29 @@ private fun CurrentAndForecastStats(
             }
         }
 
+        if (settings.statsShowUpcoming && upcomingCharges.isNotEmpty()) {
+            item {
+                OutlinedCard(modifier = Modifier.fillMaxWidth()) {
+                    Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text("Nächste $UPCOMING_DAYS Tage", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                            Text(
+                                text = cur.format(upcomingCharges.sumOf { it.amount }, masked),
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                        }
+                        upcomingCharges.forEach { ChargeRow(it, cur, masked, badges = if (it.isTrialCharge) "Testpreis" else "") }
+                    }
+                }
+            }
+        }
+
         if (settings.statsShowMonthlyForecast) {
             val maxMonth = forecastMonths.maxOfOrNull { it.second }?.coerceAtLeast(1.0) ?: 1.0
             item {
@@ -368,40 +402,28 @@ private fun CurrentAndForecastStats(
 private fun PastDetailStatistics(
     subscriptions: List<Subscription>,
     settings: AppSettings,
+    today: LocalDate,
     privacyRevealed: Boolean,
     onEnableContractStartDate: () -> Unit
 ) {
-    val today = LocalDate.now()
     val masked = settings.privacyModeBlurPrices && !privacyRevealed
-    val useShare = settings.enableSharedCosts && settings.useMyShareInTotals
+    val useShare = settings.countMyShareOnly
     val cur = settings.currency
 
-    var selectedRange by remember { mutableStateOf(PastRange.MONTHS_12) }
+    var selectedRange by rememberSaveable { mutableStateOf(PastRange.MONTHS_12) }
     var expandedMonth by remember { mutableStateOf<YearMonth?>(null) }
 
-    val earliestStart = remember(subscriptions) {
-        subscriptions
+    // Einmal für alle Zeiträume berechnen, die Auswahl unten filtert nur noch
+    val allTimeCharges = remember(subscriptions, today, useShare, settings.pastStatsEstimateWithoutStartDate) {
+        val twoYearsAgo = today.minusYears(2).withDayOfMonth(1)
+        val from = subscriptions
             .mapNotNull { it.contractStartDate ?: it.trialStartDate }
-            .minByOrNull { it.toEpochDay() }
-            ?: today.minusMonths(11).withDayOfMonth(1)
-    }
-
-    val (fromDate, toDate) = remember(selectedRange, earliestStart, today) {
-        when (selectedRange) {
-            PastRange.MONTHS_3 -> today.minusMonths(2).withDayOfMonth(1) to today
-            PastRange.MONTHS_6 -> today.minusMonths(5).withDayOfMonth(1) to today
-            PastRange.MONTHS_12 -> today.minusMonths(11).withDayOfMonth(1) to today
-            PastRange.THIS_YEAR -> LocalDate.of(today.year, 1, 1) to today
-            PastRange.LAST_YEAR -> LocalDate.of(today.year - 1, 1, 1) to LocalDate.of(today.year - 1, 12, 31)
-            PastRange.ALL_TIME -> earliestStart to today
-        }
-    }
-
-    val charges = remember(subscriptions, fromDate, toDate, useShare, settings.pastStatsEstimateWithoutStartDate) {
+            .plus(twoYearsAgo)
+            .min()
         subscriptions.flatMap { sub ->
             sub.historicalCharges(
-                from = fromDate,
-                to = toDate,
+                from = from,
+                to = today,
                 today = today,
                 useMyShare = useShare,
                 estimateIfNoStartDate = settings.pastStatsEstimateWithoutStartDate
@@ -409,18 +431,19 @@ private fun PastDetailStatistics(
         }.sortedByDescending { it.date }
     }
 
-    val allTimeCharges = remember(subscriptions, earliestStart, useShare, settings.pastStatsEstimateWithoutStartDate) {
-        val twoYearsAgo = today.minusYears(2).withDayOfMonth(1)
-        val allFrom = if (earliestStart.isBefore(twoYearsAgo)) earliestStart else twoYearsAgo
-        subscriptions.flatMap { sub ->
-            sub.historicalCharges(
-                from = allFrom,
-                to = today,
-                today = today,
-                useMyShare = useShare,
-                estimateIfNoStartDate = settings.pastStatsEstimateWithoutStartDate
-            )
+    val (fromDate, toDate) = remember(selectedRange, allTimeCharges, today) {
+        when (selectedRange) {
+            PastRange.MONTHS_3 -> today.minusMonths(2).withDayOfMonth(1) to today
+            PastRange.MONTHS_6 -> today.minusMonths(5).withDayOfMonth(1) to today
+            PastRange.MONTHS_12 -> today.minusMonths(11).withDayOfMonth(1) to today
+            PastRange.THIS_YEAR -> LocalDate.of(today.year, 1, 1) to today
+            PastRange.LAST_YEAR -> LocalDate.of(today.year - 1, 1, 1) to LocalDate.of(today.year - 1, 12, 31)
+            PastRange.ALL_TIME -> (allTimeCharges.lastOrNull()?.date ?: today) to today
         }
+    }
+
+    val charges = remember(allTimeCharges, fromDate, toDate) {
+        allTimeCharges.filter { !it.date.isBefore(fromDate) && !it.date.isAfter(toDate) }
     }
 
     val totalSpentInRange = charges.sumOf { it.amount }
@@ -429,20 +452,14 @@ private fun PastDetailStatistics(
         subscriptions.count { it.contractStartDate == null && (it.status != SubStatus.TRIAL || it.trialStartDate == null) }
     }
 
-    // Alle Monate im gewählten Zeitraum aufbauen
+    // Alle Monate im gewählten Zeitraum aufbauen (neueste zuerst)
     val monthsList = remember(fromDate, toDate, charges) {
-        val startYm = YearMonth.from(fromDate)
-        val endYm = YearMonth.from(toDate)
         val grouped = charges.groupBy { YearMonth.from(it.date) }
-        val list = mutableListOf<Pair<YearMonth, List<HistoricalCharge>>>()
-        var cursor = endYm
-        var guard = 0
-        while (!cursor.isBefore(startYm) && guard < 120) {
-            list.add(cursor to (grouped[cursor] ?: emptyList()))
-            cursor = cursor.minusMonths(1)
-            guard++
-        }
-        list
+        val startYm = YearMonth.from(fromDate)
+        generateSequence(YearMonth.from(toDate)) { it.minusMonths(1) }
+            .takeWhile { !it.isBefore(startYm) }
+            .map { it to grouped[it].orEmpty() }
+            .toList()
     }
 
     val monthTotals = monthsList.map { it.first to it.second.sumOf { c -> c.amount } }
@@ -461,20 +478,23 @@ private fun PastDetailStatistics(
 
     val pastCategoryStats = remember(charges, settings.categories) {
         charges
-            .groupBy { it.subscription.categoryId }
-            .map { (catId, list) ->
-                val cat = settings.categoryFor(catId)
+            .groupBy { settings.categoryFor(it.subscription.categoryId) }
+            .map { (cat, list) ->
                 Triple(cat, list.sumOf { it.amount }, list.size)
             }
             .sortedByDescending { it.second }
     }
 
-    val yearlyStats = remember(allTimeCharges) {
+    val yearlyStats = remember(allTimeCharges, today) {
+        val firstMonth = allTimeCharges.lastOrNull()?.let { YearMonth.from(it.date) }
         allTimeCharges
             .groupBy { it.date.year }
             .map { (year, list) ->
-                val monthsActive = list.map { it.date.monthValue }.distinct().size.coerceAtLeast(1)
-                Triple(year, list.sumOf { it.amount }, list.sumOf { it.amount } / monthsActive)
+                // Ø über alle abgedeckten Monate, nicht nur über Monate mit Abbuchung (sonst zählt ein Jahresabo als Monatspreis)
+                val firstOfYear = if (firstMonth?.year == year) firstMonth.monthValue else 1
+                val lastOfYear = if (today.year == year) today.monthValue else 12
+                val total = list.sumOf { it.amount }
+                Triple(year, total, total / (lastOfYear - firstOfYear + 1))
             }
             .sortedByDescending { it.first }
     }
@@ -644,35 +664,7 @@ private fun PastDetailStatistics(
                                                         if (ch.subscription.status == SubStatus.CANCELLED) add("gekündigt")
                                                         if (ch.isEstimated) add("geschätzt")
                                                     }.joinToString(" · ")
-                                                    Row(
-                                                        modifier = Modifier.fillMaxWidth(),
-                                                        horizontalArrangement = Arrangement.SpaceBetween,
-                                                        verticalAlignment = Alignment.CenterVertically
-                                                    ) {
-                                                        Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
-                                                            Text(
-                                                                text = ch.subscription.name,
-                                                                style = MaterialTheme.typography.bodySmall,
-                                                                fontWeight = FontWeight.SemiBold,
-                                                                maxLines = 1,
-                                                                overflow = TextOverflow.Ellipsis
-                                                            )
-                                                            val metaLine = buildString {
-                                                                append(ch.date.format(Subscription.DATE_FORMAT))
-                                                                if (badges.isNotEmpty()) append(" · $badges")
-                                                            }
-                                                            Text(
-                                                                text = metaLine,
-                                                                style = MaterialTheme.typography.labelSmall,
-                                                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                                                            )
-                                                        }
-                                                        Text(
-                                                            text = cur.format(ch.amount, masked),
-                                                            style = MaterialTheme.typography.bodySmall,
-                                                            fontWeight = FontWeight.Bold
-                                                        )
-                                                    }
+                                                    ChargeRow(ch, cur, masked, badges)
                                                 }
                                             }
                                         }
@@ -805,6 +797,36 @@ private fun PastDetailStatistics(
                 }
             }
         }
+    }
+}
+
+/** Eine einzelne Abbuchung: Name, Datum (+ Hinweise) und Betrag. */
+@Composable
+private fun ChargeRow(charge: Charge, currency: CurrencyOption, masked: Boolean, badges: String) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+            Text(
+                text = charge.subscription.name,
+                style = MaterialTheme.typography.bodySmall,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Text(
+                text = charge.date.format(Subscription.DATE_FORMAT) + if (badges.isNotEmpty()) " · $badges" else "",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+        Text(
+            text = currency.format(charge.amount, masked),
+            style = MaterialTheme.typography.bodySmall,
+            fontWeight = FontWeight.Bold
+        )
     }
 }
 

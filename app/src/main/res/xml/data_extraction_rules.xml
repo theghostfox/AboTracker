@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Android 12+: kein Google-Cloud-Backup, direkter Umzug auf ein neues Gerät bleibt möglich -->
+<data-extraction-rules>
+    <cloud-backup>
+        <exclude domain="root" />
+        <exclude domain="file" />
+        <exclude domain="sharedpref" />
+        <exclude domain="database" />
+        <exclude domain="external" />
+    </cloud-backup>
+</data-extraction-rules>

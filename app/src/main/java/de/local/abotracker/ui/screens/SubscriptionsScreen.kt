@@ -12,6 +12,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -26,7 +27,7 @@ import java.time.LocalDate
 fun SubscriptionsScreen(
     subscriptions: List<Subscription>,
     settings: AppSettings,
-    sortOption: SortOption,
+    today: LocalDate,
     privacyRevealed: Boolean,
     onTogglePrivacyReveal: () -> Unit,
     onAddClick: () -> Unit,
@@ -35,14 +36,27 @@ fun SubscriptionsScreen(
     onQuickMarkCancelled: (Subscription) -> Unit,
     onOpenCancelUrl: (String) -> Unit
 ) {
-    val today = LocalDate.now()
+    val sortOption = settings.defaultSort
     val masked = settings.privacyModeBlurPrices && !privacyRevealed
-    val useShare = settings.enableSharedCosts && settings.useMyShareInTotals
-    val includePaidTrials = settings.enableFreeTrials && settings.includePaidTrialsInTotals
+    val useShare = settings.countMyShareOnly
+    val includePaidTrials = settings.countPaidTrials
 
-    var searchQuery by remember { mutableStateOf("") }
-    var statusFilter by remember { mutableStateOf<SubStatus?>(null) }
-    var categoryFilterId by remember { mutableStateOf<String?>(null) }
+    var searchQuery by rememberSaveable { mutableStateOf("") }
+    var selectedStatus by rememberSaveable { mutableStateOf<SubStatus?>(null) }
+    var selectedCategoryId by rememberSaveable { mutableStateOf<String?>(null) }
+
+    val visibleSubs = remember(subscriptions, settings.enableFreeTrials) {
+        if (settings.enableFreeTrials) subscriptions else subscriptions.filter { it.status != SubStatus.TRIAL }
+    }
+    val visibleCategories = remember(visibleSubs, settings.categories) {
+        val usedIds = visibleSubs.map { settings.categoryFor(it.categoryId).id }.toSet()
+        settings.categories.filter { it.id in usedIds }
+    }
+    // Filter ohne sichtbaren Chip ignorieren – er ließe sich sonst nicht mehr abwählen
+    val statusFilter = selectedStatus?.takeIf { settings.enableFreeTrials || it != SubStatus.TRIAL }
+    val categoryFilterId = selectedCategoryId?.takeIf { id ->
+        settings.showCategoryFilterRow && visibleCategories.size > 1 && visibleCategories.any { it.id == id }
+    }
 
     val activeSubs = remember(subscriptions) { subscriptions.filter { it.status == SubStatus.ACTIVE } }
     val trialSubs = remember(subscriptions, settings.enableFreeTrials) {
@@ -57,55 +71,32 @@ fun SubscriptionsScreen(
     val totalMonthly = remember(subscriptions, useShare, includePaidTrials) {
         subscriptions.sumOf { it.currentMonthlyCost(useShare, includePaidTrials) }
     }
-    val totalYearly = remember(subscriptions, useShare, includePaidTrials) {
-        subscriptions.sumOf { it.currentYearlyCost(useShare, includePaidTrials) }
-    }
-    val totalDaily = remember(subscriptions, useShare, includePaidTrials) {
-        subscriptions.sumOf { it.currentDailyCost(useShare, includePaidTrials) }
-    }
-    val totalWeekly = remember(subscriptions, useShare, includePaidTrials) {
-        subscriptions.sumOf { it.currentWeeklyCost(useShare, includePaidTrials) }
-    }
+    val totalYearly = totalMonthly * 12.0
 
-    val urgentDeadlines = remember(activeSubs, settings.warningDeadlineDays) {
-        activeSubs.count { it.daysUntilDeadline(today) in 0..settings.warningDeadlineDays.toLong() }
+    val urgentDeadlines = remember(activeSubs, today, settings.warningDeadlineDays) {
+        activeSubs.count { it.daysUntilNextDeadline(today) in 0..settings.warningDeadlineDays.toLong() }
     }
-    val urgentTrials = remember(trialSubs, settings.trialNotifyDaysBefore) {
+    val urgentTrials = remember(trialSubs, today, settings.trialNotifyDaysBefore) {
         trialSubs.count { (it.daysUntilTrialEnd(today) ?: Long.MAX_VALUE) in 0..maxOf(settings.trialNotifyDaysBefore, 7).toLong() }
     }
 
     val displayed = remember(
-        subscriptions, searchQuery, statusFilter, categoryFilterId,
-        sortOption, useShare, includePaidTrials, settings.enableFreeTrials
+        visibleSubs, searchQuery, statusFilter, categoryFilterId,
+        sortOption, useShare, settings.categories, today
     ) {
-        subscriptions
-            .filter { settings.enableFreeTrials || it.status != SubStatus.TRIAL }
+        val query = searchQuery.trim()
+        visibleSubs
             .filter { statusFilter == null || it.status == statusFilter }
-            .filter { categoryFilterId == null || it.categoryId == categoryFilterId }
+            .filter { categoryFilterId == null || settings.categoryFor(it.categoryId).id == categoryFilterId }
             .filter { sub ->
-                if (searchQuery.isBlank()) true
-                else {
-                    val q = searchQuery.trim().lowercase()
-                    sub.name.lowercase().contains(q) ||
-                        sub.notes.lowercase().contains(q) ||
-                        sub.paymentMethod.lowercase().contains(q) ||
-                        sub.tags.any { it.lowercase().contains(q) } ||
-                        settings.categoryFor(sub.categoryId).name.lowercase().contains(q)
-                }
+                query.isEmpty() ||
+                    sub.name.contains(query, ignoreCase = true) ||
+                    sub.notes.contains(query, ignoreCase = true) ||
+                    sub.paymentMethod.contains(query, ignoreCase = true) ||
+                    sub.tags.any { it.contains(query, ignoreCase = true) } ||
+                    settings.categoryFor(sub.categoryId).name.contains(query, ignoreCase = true)
             }
-            .let { list ->
-                when (sortOption) {
-                    SortOption.DEADLINE -> list.sortedBy { it.nextUpcomingDeadline(today) }
-                    SortOption.RENEWAL -> list.sortedBy { it.effectiveRenewalDate(today) }
-                    SortOption.PRICE_DESC -> list.sortedByDescending {
-                        it.currentMonthlyCost(useShare, includePaidTrials = true)
-                    }
-                    SortOption.PRICE_ASC -> list.sortedBy {
-                        it.currentMonthlyCost(useShare, includePaidTrials = true)
-                    }
-                    SortOption.NAME -> list.sortedBy { it.name.lowercase() }
-                }
-            }
+            .sortedWith(subscriptionComparator(sortOption, useShare, today))
     }
 
     LazyColumn(
@@ -119,8 +110,8 @@ fun SubscriptionsScreen(
                 masked = masked,
                 totalMonthly = totalMonthly,
                 totalYearly = totalYearly,
-                totalWeekly = totalWeekly,
-                totalDaily = totalDaily,
+                totalWeekly = totalYearly / 52.0,
+                totalDaily = totalYearly / 365.0,
                 paidTrialMonthly = paidTrialMonthly,
                 activeCount = activeSubs.size,
                 paidTrialCount = if (includePaidTrials) paidTrialSubs.size else 0,
@@ -161,44 +152,40 @@ fun SubscriptionsScreen(
                 item {
                     FilterChip(
                         selected = statusFilter == null,
-                        onClick = { statusFilter = null },
-                        label = { Text("Alle (${subscriptions.size})") }
+                        onClick = { selectedStatus = null },
+                        label = { Text("Alle (${visibleSubs.size})") }
                     )
                 }
                 items(visibleStatuses) { st ->
                     val count = subscriptions.count { it.status == st }
                     FilterChip(
                         selected = statusFilter == st,
-                        onClick = { statusFilter = if (statusFilter == st) null else st },
+                        onClick = { selectedStatus = if (statusFilter == st) null else st },
                         label = { Text("${st.label} ($count)") }
                     )
                 }
             }
         }
 
-        if (settings.showCategoryFilterRow && subscriptions.isNotEmpty()) {
-            val usedCatIds = subscriptions.map { it.categoryId }.toSet()
-            val visibleCats = settings.categories.filter { it.id in usedCatIds }
-            if (visibleCats.size > 1) {
-                item {
-                    LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        items(visibleCats, key = { it.id }) { cat ->
-                            FilterChip(
-                                selected = categoryFilterId == cat.id,
-                                onClick = {
-                                    categoryFilterId = if (categoryFilterId == cat.id) null else cat.id
-                                },
-                                leadingIcon = {
-                                    Box(
-                                        modifier = Modifier
-                                            .size(10.dp)
-                                            .clip(CircleShape)
-                                            .background(Color(cat.colorHex))
-                                    )
-                                },
-                                label = { Text(cat.name) }
-                            )
-                        }
+        if (settings.showCategoryFilterRow && visibleCategories.size > 1) {
+            item {
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    items(visibleCategories, key = { it.id }) { cat ->
+                        FilterChip(
+                            selected = categoryFilterId == cat.id,
+                            onClick = {
+                                selectedCategoryId = if (categoryFilterId == cat.id) null else cat.id
+                            },
+                            leadingIcon = {
+                                Box(
+                                    modifier = Modifier
+                                        .size(10.dp)
+                                        .clip(CircleShape)
+                                        .background(Color(cat.colorHex))
+                                )
+                            },
+                            label = { Text(cat.name) }
+                        )
                     }
                 }
             }
@@ -265,6 +252,19 @@ fun SubscriptionsScreen(
     }
 }
 
+/** Gekündigte und pausierte Abos stehen immer hinten – ihre Termine sind nicht mehr relevant. */
+private fun subscriptionComparator(sort: SortOption, useShare: Boolean, today: LocalDate): Comparator<Subscription> {
+    val inactiveLast = compareBy<Subscription> { it.status == SubStatus.CANCELLED || it.status == SubStatus.PAUSED }
+    fun price(sub: Subscription) = sub.currentMonthlyCost(useShare, includePaidTrials = true)
+    return when (sort) {
+        SortOption.DEADLINE -> inactiveLast.thenBy { it.nextUpcomingDeadline(today) }
+        SortOption.RENEWAL -> inactiveLast.thenBy { it.nextPaidTrialChargeDate(today) ?: it.effectiveRenewalDate(today) }
+        SortOption.PRICE_DESC -> inactiveLast.thenByDescending { price(it) }
+        SortOption.PRICE_ASC -> inactiveLast.thenBy { price(it) }
+        SortOption.NAME -> compareBy(String.CASE_INSENSITIVE_ORDER) { it.name }
+    }
+}
+
 @Composable
 private fun DashboardCard(
     settings: AppSettings,
@@ -302,7 +302,7 @@ private fun DashboardCard(
                         "$activeCount aktiv"
                     }
                     Text(
-                        text = if (settings.enableSharedCosts && settings.useMyShareInTotals)
+                        text = if (settings.countMyShareOnly)
                             "Mein Monatsanteil ($countDesc)"
                         else
                             "Monatliche Fixkosten ($countDesc)",
@@ -448,7 +448,7 @@ private fun SubscriptionItemCard(
     onOpenCancelUrl: (String) -> Unit
 ) {
     val category = settings.categoryFor(sub.categoryId)
-    val useShare = settings.enableSharedCosts && settings.useMyShareInTotals
+    val useShare = settings.countMyShareOnly
     val renewal = sub.effectiveRenewalDate(today)
     val deadline = sub.cancellationDeadline(today)
     val daysToDeadline = sub.daysUntilDeadline(today)
@@ -485,7 +485,7 @@ private fun SubscriptionItemCard(
 
         SubStatus.ACTIVE -> {
             val label = when {
-                missed -> "Frist verpasst · Nächste: ${sub.nextUpcomingDeadline(today).format(Subscription.DATE_FORMAT)}"
+                missed -> "Frist verpasst · Nächste: ${sub.nextUpcomingDeadline(today).format(Subscription.DATE_FORMAT)} (in ${sub.daysUntilNextDeadline(today)} T.)"
                 daysToDeadline == 0L -> "Kündigungsfrist HEUTE!"
                 daysToDeadline == 1L -> "Kündigungsfrist MORGEN (${deadline.format(Subscription.DATE_FORMAT)})"
                 else -> "Kündigen bis ${deadline.format(Subscription.DATE_FORMAT)} (in $daysToDeadline T.)"

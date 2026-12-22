@@ -6,6 +6,7 @@ import de.local.abotracker.model.AppSettings
 import de.local.abotracker.model.BillingCycle
 import de.local.abotracker.model.CurrencyOption
 import de.local.abotracker.model.CustomCategory
+import de.local.abotracker.model.PausePeriod
 import de.local.abotracker.model.PriceHistoryEntry
 import de.local.abotracker.model.SortOption
 import de.local.abotracker.model.SubStatus
@@ -15,43 +16,69 @@ import de.local.abotracker.model.TrialBillingMode
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.io.FileOutputStream
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
 import java.time.LocalDate
 import java.util.Locale
 import java.util.UUID
+import java.util.concurrent.Callable
+import java.util.concurrent.ExecutorService
+import java.util.concurrent.Executors
 
 data class FullBackup(
     val subscriptions: List<Subscription>,
     val settings: AppSettings?
 )
 
-class AppRepository(context: Context) {
+class AppRepository(private val dir: File) {
 
-    private val subsFile = File(context.filesDir, "subscriptions.json")
-    private val settingsFile = File(context.filesDir, "settings.json")
+    constructor(context: Context) : this(context.filesDir)
 
-    fun loadSubscriptions(): List<Subscription> {
-        if (!subsFile.exists()) return emptyList()
-        return runCatching { parseSubscriptionsArray(JSONArray(subsFile.readText())) }
-            .getOrDefault(emptyList())
+    private val subsFile = File(dir, "subscriptions.json")
+    private val settingsFile = File(dir, "settings.json")
+
+    fun loadSubscriptions(): List<Subscription> =
+        load(subsFile) { parseSubscriptionsArray(JSONArray(it)) } ?: emptyList()
+
+    fun loadSettings(): AppSettings =
+        load(settingsFile) { parseSettingsObject(JSONObject(it)) } ?: AppSettings()
+
+    /** Speichert im Hintergrund; [onError] wird bei Fehlern auf dem Hintergrund-Thread aufgerufen. */
+    fun saveSubscriptions(items: List<Subscription>, onError: (Throwable) -> Unit = {}) =
+        save(subsFile, onError) { subscriptionsToJsonArray(items).toString(2) }
+
+    /** Speichert im Hintergrund; [onError] wird bei Fehlern auf dem Hintergrund-Thread aufgerufen. */
+    fun saveSettings(settings: AppSettings, onError: (Throwable) -> Unit = {}) =
+        save(settingsFile, onError) { settingsToJsonObject(settings).toString(2) }
+
+    private fun save(target: File, onError: (Throwable) -> Unit, content: () -> String) {
+        IO.execute { runCatching { writeAtomically(target, content()) }.onFailure(onError) }
     }
 
-    fun saveSubscriptions(items: List<Subscription>) {
-        subsFile.writeText(subscriptionsToJsonArray(items).toString(2))
-    }
+    /** Läuft über denselben Thread wie [save], sieht also immer alle zuvor angestoßenen Schreibvorgänge. */
+    private fun <T> load(source: File, parse: (String) -> T): T? = IO.submit(Callable {
+        if (!source.exists()) return@Callable null
+        runCatching { parse(source.readText()) }.getOrElse {
+            // Unlesbare Datei beiseitelegen, statt sie beim nächsten Speichern zu überschreiben
+            runCatching { source.copyTo(File(dir, "${source.name}.corrupt"), overwrite = true) }
+            null
+        }
+    }).get()
 
-    fun loadSettings(): AppSettings {
-        if (!settingsFile.exists()) return AppSettings()
-        return runCatching { parseSettingsObject(JSONObject(settingsFile.readText())) }
-            .getOrDefault(AppSettings())
-    }
-
-    fun saveSettings(settings: AppSettings) {
-        settingsFile.writeText(settingsToJsonObject(settings).toString(2))
+    /** Erst vollständig in eine Temp-Datei, dann umbenennen: Ein Absturz mittendrin zerstört so keine Daten. */
+    private fun writeAtomically(target: File, content: String) {
+        val tmp = File(dir, "${target.name}.tmp")
+        FileOutputStream(tmp).use { out ->
+            out.write(content.toByteArray())
+            out.fd.sync()
+        }
+        Files.move(tmp.toPath(), target.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
     }
 
     fun exportFullBackupJson(items: List<Subscription>, settings: AppSettings): String {
         val root = JSONObject().apply {
-            put("schemaVersion", 3)
+            put("schemaVersion", 4)
             put("exportedAt", LocalDate.now().toString())
             put("subscriptions", subscriptionsToJsonArray(items))
             put("settings", settingsToJsonObject(settings))
@@ -65,7 +92,10 @@ class AppRepository(context: Context) {
             FullBackup(parseSubscriptionsArray(JSONArray(trimmed)), null)
         } else {
             val root = JSONObject(trimmed)
-            val subs = root.optJSONArray("subscriptions")?.let { parseSubscriptionsArray(it) } ?: emptyList()
+            // Ohne diese Prüfung würde eine fremde JSON-Datei beim Import „Ersetzen“ alle Abos löschen
+            val subs = parseSubscriptionsArray(
+                requireNotNull(root.optJSONArray("subscriptions")) { "Kein Abo-Tracker-Backup" }
+            )
             val settings = root.optJSONObject("settings")?.let { parseSettingsObject(it) }
             FullBackup(subs, settings)
         }
@@ -75,33 +105,39 @@ class AppRepository(context: Context) {
         val sb = StringBuilder()
         sb.appendLine("Name;Preis;Testpreis;Test-Abrechnung;Mein Anteil;Intervall;Aktuell Monatlich;Jährlich;Status;Startdatum;Nächste Verlängerung;Kündigungsfrist (Tage);Kündigungs-Deadline;Kategorie;Zahlungsmethode;Geteilt durch;Tags;Kündigungs-Link;Notizen")
         val today = LocalDate.now()
-        val useShare = settings.enableSharedCosts && settings.useMyShareInTotals
+        val useShare = settings.countMyShareOnly
         items.forEach { s ->
             val catName = settings.categoryFor(s.categoryId).name
             val fields = listOf(
-                s.name,
+                csvText(s.name),
                 "%.2f".format(Locale.GERMANY, s.price),
                 if (s.status == SubStatus.TRIAL) "%.2f".format(Locale.GERMANY, s.trialPrice) else "",
                 if (s.status == SubStatus.TRIAL) s.trialBillingMode.label else "",
                 "%.2f".format(Locale.GERMANY, s.effectivePrice(true)),
                 s.cycle.label,
-                "%.2f".format(Locale.GERMANY, s.currentMonthlyCost(useShare, settings.includePaidTrialsInTotals)),
-                "%.2f".format(Locale.GERMANY, s.currentYearlyCost(useShare, settings.includePaidTrialsInTotals)),
+                "%.2f".format(Locale.GERMANY, s.currentMonthlyCost(useShare, settings.countPaidTrials)),
+                "%.2f".format(Locale.GERMANY, s.currentYearlyCost(useShare, settings.countPaidTrials)),
                 s.status.label,
                 s.contractStartDate?.format(Subscription.DATE_FORMAT) ?: "",
                 s.effectiveRenewalDate(today).format(Subscription.DATE_FORMAT),
                 s.noticePeriodDays.toString(),
                 s.cancellationDeadline(today).format(Subscription.DATE_FORMAT),
-                catName,
-                s.paymentMethod,
+                csvText(catName),
+                csvText(s.paymentMethod),
                 s.sharedCount.toString(),
-                s.tags.joinToString(", "),
-                s.cancelUrl,
-                s.notes.replace("\r\n", " ").replace("\n", " ")
+                csvText(s.tags.joinToString(", ")),
+                csvText(s.cancelUrl),
+                csvText(s.notes)
             )
             sb.appendLine(fields.joinToString(";") { escapeCsv(it) })
         }
         return sb.toString()
+    }
+
+    /** Einzeilig + Schutz davor, dass Excel Freitext wie „=…“ oder „- Notiz“ als Formel auswertet. */
+    private fun csvText(value: String): String {
+        val singleLine = value.replace(LINE_BREAKS, " ")
+        return if (singleLine.firstOrNull() in FORMULA_CHARS) "'$singleLine" else singleLine
     }
 
     private fun escapeCsv(value: String): String {
@@ -147,6 +183,14 @@ class AppRepository(context: Context) {
                         })
                     }
                 })
+                put("pausePeriods", JSONArray().apply {
+                    s.pausePeriods.forEach { pause ->
+                        put(JSONObject().apply {
+                            put("start", pause.start.toString())
+                            put("end", pause.end?.toString() ?: JSONObject.NULL)
+                        })
+                    }
+                })
             })
         }
         return arr
@@ -173,11 +217,19 @@ class AppRepository(context: Context) {
                         history.add(
                             PriceHistoryEntry(
                                 date = d,
-                                oldPrice = ho.optDouble("oldPrice", 0.0),
-                                newPrice = ho.optDouble("newPrice", 0.0)
+                                oldPrice = optAmount(ho, "oldPrice"),
+                                newPrice = optAmount(ho, "newPrice")
                             )
                         )
                     }
+                }
+            }
+
+            val pauses = mutableListOf<PausePeriod>()
+            o.optJSONArray("pausePeriods")?.let { pArr ->
+                for (j in 0 until pArr.length()) {
+                    val po = pArr.getJSONObject(j)
+                    parseOptionalDate(po, "start")?.let { pauses.add(PausePeriod(it, parseOptionalDate(po, "end"))) }
                 }
             }
 
@@ -190,12 +242,12 @@ class AppRepository(context: Context) {
                 Subscription(
                     id = o.optString("id").ifBlank { UUID.randomUUID().toString() },
                     name = o.optString("name", "Unbenannt"),
-                    price = o.optDouble("price", 0.0),
+                    price = optAmount(o, "price"),
                     cycle = enumOrDefault(o.optString("cycle"), BillingCycle.MONTHLY),
                     renewalDate = runCatching { LocalDate.parse(o.optString("renewalDate")) }
                         .getOrDefault(LocalDate.now().plusMonths(1)),
-                    noticePeriodDays = o.optInt("noticePeriodDays", 30).coerceAtLeast(0),
-                    reminderDaysBefore = o.optInt("reminderDaysBefore", 7).coerceAtLeast(0),
+                    noticePeriodDays = o.optInt("noticePeriodDays", 30).coerceIn(0, MAX_DAYS),
+                    reminderDaysBefore = o.optInt("reminderDaysBefore", 7).coerceIn(0, MAX_DAYS),
                     categoryId = o.optString("categoryId").ifBlank {
                         o.optString("category", "other").lowercase()
                     },
@@ -207,17 +259,23 @@ class AppRepository(context: Context) {
                     autoRollover = o.optBoolean("autoRollover", true),
                     trialStartDate = trialStart,
                     trialEndDate = trialEnd,
-                    trialPrice = o.optDouble("trialPrice", 0.0).coerceAtLeast(0.0),
+                    trialPrice = optAmount(o, "trialPrice"),
                     trialBillingMode = enumOrDefault(o.optString("trialBillingMode"), TrialBillingMode.PER_MONTH),
                     sharedCount = o.optInt("sharedCount", 1).coerceAtLeast(1),
                     contractStartDate = startDate,
                     cancelledDate = cancelledDate,
-                    priceHistory = history
+                    priceHistory = history,
+                    pausePeriods = pauses
                 )
             )
         }
-        return list
+        // Doppelte IDs würden die Abo-Liste (LazyColumn-Keys) zum Absturz bringen
+        val seenIds = mutableSetOf<String>()
+        return list.map { if (seenIds.add(it.id)) it else it.copy(id = UUID.randomUUID().toString()) }
     }
+
+    private fun optAmount(o: JSONObject, key: String): Double =
+        o.optDouble(key, 0.0).takeIf { it.isFinite() && it > 0.0 } ?: 0.0
 
     private fun parseOptionalDate(o: JSONObject, key: String): LocalDate? {
         if (!o.has(key) || o.isNull(key)) return null
@@ -257,6 +315,7 @@ class AppRepository(context: Context) {
         put("defaultAutoRollover", s.defaultAutoRollover)
 
         put("statsShowCategoryBreakdown", s.statsShowCategoryBreakdown)
+        put("statsShowUpcoming", s.statsShowUpcoming)
         put("statsShowMonthlyForecast", s.statsShowMonthlyForecast)
         put("statsShowPaymentBreakdown", s.statsShowPaymentBreakdown)
         put("statsShowTopExpensive", s.statsShowTopExpensive)
@@ -349,6 +408,7 @@ class AppRepository(context: Context) {
             defaultAutoRollover = o.optBoolean("defaultAutoRollover", d.defaultAutoRollover),
 
             statsShowCategoryBreakdown = o.optBoolean("statsShowCategoryBreakdown", d.statsShowCategoryBreakdown),
+            statsShowUpcoming = o.optBoolean("statsShowUpcoming", d.statsShowUpcoming),
             statsShowMonthlyForecast = o.optBoolean("statsShowMonthlyForecast", d.statsShowMonthlyForecast),
             statsShowPaymentBreakdown = o.optBoolean("statsShowPaymentBreakdown", d.statsShowPaymentBreakdown),
             statsShowTopExpensive = o.optBoolean("statsShowTopExpensive", d.statsShowTopExpensive),
@@ -378,11 +438,20 @@ class AppRepository(context: Context) {
             blockScreenshots = o.optBoolean("blockScreenshots", d.blockScreenshots),
             defaultSort = enumOrDefault(o.optString("defaultSort"), d.defaultSort),
 
-            categories = if (categories.isNotEmpty()) categories else CustomCategory.DEFAULTS,
-            paymentMethods = if (methods.isNotEmpty()) methods else AppSettings.DEFAULT_PAYMENT_METHODS
+            categories = categories.distinctBy { it.id }.ifEmpty { CustomCategory.DEFAULTS },
+            paymentMethods = if (o.has("paymentMethods")) methods.distinct() else d.paymentMethods
         )
     }
 
     private inline fun <reified T : Enum<T>> enumOrDefault(name: String, default: T): T =
         runCatching { enumValueOf<T>(name) }.getOrDefault(default)
+
+    private companion object {
+        /** Ein einziger Thread für alle Instanzen, damit Lese- und Schreibzugriffe strikt nacheinander laufen. */
+        val IO: ExecutorService = Executors.newSingleThreadExecutor()
+
+        const val MAX_DAYS = 9_999
+        val LINE_BREAKS = Regex("[\\r\\n]+")
+        val FORMULA_CHARS = setOf('=', '+', '-', '@')
+    }
 }

@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Android 9–11: kein Google-Cloud-Backup, nur direkte Geräte-Übertragung -->
+<full-backup-content>
+    <include domain="file" path="." requireFlags="deviceToDeviceTransfer" />
+</full-backup-content>

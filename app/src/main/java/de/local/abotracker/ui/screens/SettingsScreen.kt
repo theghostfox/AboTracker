@@ -11,6 +11,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -36,11 +37,16 @@ fun SettingsScreen(
     onLoadDemoData: () -> Unit,
     onResetAllData: () -> Unit
 ) {
-    var budgetText by remember(settings.monthlyBudgetLimit) {
-        mutableStateOf("%.0f".format(Locale.US, settings.monthlyBudgetLimit))
+    var budgetText by rememberSaveable { mutableStateOf(formatBudget(settings.monthlyBudgetLimit)) }
+    // Nur bei Änderungen von außen (Import, Zurücksetzen) übernehmen – sonst ließe sich „49,9“ nicht eintippen
+    LaunchedEffect(settings.monthlyBudgetLimit) {
+        val typed = CurrencyOption.parseAmount(budgetText)
+        if (typed != null && typed > 0 && typed != settings.monthlyBudgetLimit) {
+            budgetText = formatBudget(settings.monthlyBudgetLimit)
+        }
     }
     var newCategoryName by remember { mutableStateOf("") }
-    var newCategoryColor by remember { mutableStateOf(CustomCategory.PALETTE.first()) }
+    var newCategoryColor by remember { mutableLongStateOf(CustomCategory.PALETTE.first()) }
     var newPaymentMethod by remember { mutableStateOf("") }
     var showResetConfirm by remember { mutableStateOf(false) }
 
@@ -205,7 +211,7 @@ fun SettingsScreen(
                     value = budgetText,
                     onValueChange = { raw ->
                         budgetText = raw.filter { it.isDigit() || it == '.' || it == ',' }
-                        budgetText.replace(",", ".").toDoubleOrNull()?.let { v ->
+                        CurrencyOption.parseAmount(budgetText)?.let { v ->
                             if (v > 0) onUpdateSettings(settings.copy(monthlyBudgetLimit = v))
                         }
                     },
@@ -270,6 +276,11 @@ fun SettingsScreen(
                 title = "Ausgaben nach Kategorie",
                 checked = settings.statsShowCategoryBreakdown,
                 onCheckedChange = { onUpdateSettings(settings.copy(statsShowCategoryBreakdown = it)) }
+            )
+            SettingsToggleRow(
+                title = "Nächste Abbuchungen (30 Tage)",
+                checked = settings.statsShowUpcoming,
+                onCheckedChange = { onUpdateSettings(settings.copy(statsShowUpcoming = it)) }
             )
             SettingsToggleRow(
                 title = "12-Monats-Abbuchungsvorschau",
@@ -632,3 +643,6 @@ fun SettingsScreen(
         )
     }
 }
+
+private fun formatBudget(value: Double): String =
+    if (value % 1.0 == 0.0) "%.0f".format(Locale.GERMANY, value) else "%.2f".format(Locale.GERMANY, value)

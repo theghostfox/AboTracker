@@ -13,6 +13,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -37,73 +38,77 @@ private enum class DateTarget { RENEWAL, TRIAL_START, TRIAL_END, CONTRACT_START,
 fun SubscriptionEditorDialog(
     initial: Subscription?,
     settings: AppSettings,
+    today: LocalDate,
     onDismiss: () -> Unit,
     onSave: (Subscription) -> Unit,
     onDelete: (() -> Unit)?
 ) {
-    val today = LocalDate.now()
-    var name by remember { mutableStateOf(initial?.name ?: "") }
-    var priceText by remember {
+    // rememberSaveable: Eingaben überstehen Rotation und Prozess-Neustart
+    var name by rememberSaveable { mutableStateOf(initial?.name ?: "") }
+    var priceText by rememberSaveable {
         mutableStateOf(initial?.price?.let { "%.2f".format(Locale.GERMANY, it) } ?: "")
     }
-    var cycle by remember { mutableStateOf(initial?.cycle ?: BillingCycle.MONTHLY) }
-    var renewalDate by remember { mutableStateOf(initial?.renewalDate ?: today.plusMonths(1)) }
-    var noticeDaysText by remember {
+    var cycle by rememberSaveable { mutableStateOf(initial?.cycle ?: BillingCycle.MONTHLY) }
+    var renewalDate by rememberSaveable { mutableStateOf(initial?.renewalDate ?: today.plusMonths(1)) }
+    var noticeDaysText by rememberSaveable {
         mutableStateOf((initial?.noticePeriodDays ?: settings.defaultNoticePeriodDays).toString())
     }
-    var reminderDaysText by remember {
+    var reminderDaysText by rememberSaveable {
         mutableStateOf((initial?.reminderDaysBefore ?: settings.defaultReminderDaysBefore).toString())
     }
-    var categoryId by remember {
+    var categoryId by rememberSaveable {
         mutableStateOf(initial?.categoryId ?: settings.categories.firstOrNull()?.id ?: "other")
     }
-    var status by remember { mutableStateOf(initial?.status ?: SubStatus.ACTIVE) }
-    var paymentMethod by remember { mutableStateOf(initial?.paymentMethod ?: "") }
-    var cancelUrl by remember { mutableStateOf(initial?.cancelUrl ?: "") }
-    var notes by remember { mutableStateOf(initial?.notes ?: "") }
-    var tagsText by remember { mutableStateOf(initial?.tags?.joinToString(", ") ?: "") }
-    var autoRollover by remember { mutableStateOf(initial?.autoRollover ?: settings.defaultAutoRollover) }
+    var status by rememberSaveable { mutableStateOf(initial?.status ?: SubStatus.ACTIVE) }
+    var paymentMethod by rememberSaveable { mutableStateOf(initial?.paymentMethod ?: "") }
+    var cancelUrl by rememberSaveable { mutableStateOf(initial?.cancelUrl ?: "") }
+    var notes by rememberSaveable { mutableStateOf(initial?.notes ?: "") }
+    var tagsText by rememberSaveable { mutableStateOf(initial?.tags?.joinToString(", ") ?: "") }
+    var autoRollover by rememberSaveable { mutableStateOf(initial?.autoRollover ?: settings.defaultAutoRollover) }
 
     // Testphase (Free & vergünstigt, auch mehr-monatig)
-    var trialStartDate by remember {
+    var trialStartDate by rememberSaveable {
         mutableStateOf(initial?.trialStartDate ?: initial?.contractStartDate ?: today)
     }
-    var trialEndDate by remember {
+    var trialEndDate by rememberSaveable {
         mutableStateOf(initial?.trialEndDate ?: today.plusMonths(1))
     }
-    var trialPriceText by remember {
+    var trialPriceText by rememberSaveable {
         mutableStateOf(
             if (initial != null && initial.trialPrice > 0.0) "%.2f".format(Locale.GERMANY, initial.trialPrice)
             else "0,00"
         )
     }
-    var trialBillingMode by remember {
+    var trialBillingMode by rememberSaveable {
         mutableStateOf(initial?.trialBillingMode ?: TrialBillingMode.PER_MONTH)
     }
-    var customTrialMonthsText by remember {
+    var customTrialMonthsText by rememberSaveable {
         mutableStateOf(initial?.trialDurationMonthsExact()?.toString() ?: "")
     }
 
     // Kostenteilung
-    var sharedCount by remember { mutableStateOf(initial?.sharedCount ?: 1) }
+    var sharedCount by rememberSaveable { mutableIntStateOf(initial?.sharedCount ?: 1) }
 
     // Vertragsbeginn & Kündigungsdatum
-    var contractStartDate by remember {
+    var contractStartDate by rememberSaveable {
         mutableStateOf(initial?.contractStartDate ?: if (initial == null && settings.enableContractStartDate) today else null)
     }
-    var cancelledDate by remember { mutableStateOf(initial?.cancelledDate) }
+    var cancelledDate by rememberSaveable { mutableStateOf(initial?.cancelledDate) }
 
-    var activeDateTarget by remember { mutableStateOf<DateTarget?>(null) }
+    var activeDateTarget by rememberSaveable { mutableStateOf<DateTarget?>(null) }
     var showDeleteConfirm by remember { mutableStateOf(false) }
     var nameError by remember { mutableStateOf(false) }
     var priceError by remember { mutableStateOf(false) }
+    val trialDatesInvalid = status == SubStatus.TRIAL && !trialEndDate.isAfter(trialStartDate)
+    val trialPriceInvalid = status == SubStatus.TRIAL && trialPriceText.isNotBlank() &&
+        CurrencyOption.parseAmount(trialPriceText) == null
 
     val visibleStatuses = if (settings.enableFreeTrials) SubStatus.entries
     else SubStatus.entries.filter { it != SubStatus.TRIAL }
 
     Dialog(
         onDismissRequest = onDismiss,
-        properties = DialogProperties(usePlatformDefaultWidth = false)
+        properties = DialogProperties(usePlatformDefaultWidth = false, dismissOnClickOutside = false)
     ) {
         Surface(
             modifier = Modifier
@@ -128,18 +133,11 @@ fun SubscriptionEditorDialog(
                         }
                         TextButton(
                             onClick = {
-                                val parsedPrice = priceText.replace(",", ".").toDoubleOrNull()
-                                val parsedTrialPrice = trialPriceText.replace(",", ".").toDoubleOrNull() ?: 0.0
+                                val parsedPrice = CurrencyOption.parseAmount(priceText)
+                                val parsedTrialPrice = CurrencyOption.parseAmount(trialPriceText) ?: 0.0
                                 nameError = name.isBlank()
-                                priceError = parsedPrice == null || parsedPrice < 0
-                                if (!nameError && !priceError) {
-                                    val newPrice = parsedPrice!!
-                                    val updatedHistory = buildList {
-                                        initial?.priceHistory?.let { addAll(it) }
-                                        if (settings.enablePriceHistory && initial != null && initial.price != newPrice) {
-                                            add(PriceHistoryEntry(today, initial.price, newPrice))
-                                        }
-                                    }
+                                priceError = parsedPrice == null
+                                if (parsedPrice != null && !nameError && !trialDatesInvalid && !trialPriceInvalid) {
                                     val parsedTags = tagsText
                                         .split(",")
                                         .map { it.trim().removePrefix("#") }
@@ -159,7 +157,7 @@ fun SubscriptionEditorDialog(
                                         Subscription(
                                             id = initial?.id ?: UUID.randomUUID().toString(),
                                             name = name.trim(),
-                                            price = newPrice,
+                                            price = initial?.price ?: parsedPrice,
                                             cycle = cycle,
                                             renewalDate = if (status == SubStatus.TRIAL) trialEndDate else renewalDate,
                                             noticePeriodDays = noticeDaysText.toIntOrNull()?.coerceAtLeast(0) ?: 0,
@@ -173,13 +171,16 @@ fun SubscriptionEditorDialog(
                                             autoRollover = autoRollover,
                                             trialStartDate = if (status == SubStatus.TRIAL) trialStartDate else initial?.trialStartDate,
                                             trialEndDate = if (status == SubStatus.TRIAL) trialEndDate else initial?.trialEndDate,
-                                            trialPrice = if (status == SubStatus.TRIAL) parsedTrialPrice.coerceAtLeast(0.0) else initial?.trialPrice ?: 0.0,
+                                            trialPrice = if (status == SubStatus.TRIAL) parsedTrialPrice else initial?.trialPrice ?: 0.0,
                                             trialBillingMode = if (status == SubStatus.TRIAL) trialBillingMode else initial?.trialBillingMode ?: TrialBillingMode.PER_MONTH,
                                             sharedCount = sharedCount.coerceAtLeast(1),
                                             contractStartDate = finalContractStart,
                                             cancelledDate = finalCancelledDate,
-                                            priceHistory = updatedHistory
+                                            priceHistory = initial?.priceHistory.orEmpty(),
+                                            pausePeriods = initial?.pausePeriods.orEmpty()
                                         )
+                                            .withPrice(parsedPrice, today, logHistory = settings.enablePriceHistory)
+                                            .withPauseTracking(today)
                                     )
                                 }
                             }
@@ -273,6 +274,14 @@ fun SubscriptionEditorDialog(
                                     }
                                 }
 
+                                if (trialDatesInvalid) {
+                                    Text(
+                                        text = "Das Ende muss nach dem Start liegen.",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.error
+                                    )
+                                }
+
                                 // Dauer-Schnellwahl (Tage & mehrere Monate ab Startdatum)
                                 Text("Laufzeit ab Startdatum", style = MaterialTheme.typography.labelMedium)
                                 FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -319,13 +328,14 @@ fun SubscriptionEditorDialog(
                                         onValueChange = { trialPriceText = it },
                                         label = { Text("Test-Preis (${settings.currency.symbol})") },
                                         placeholder = { Text("0,00") },
+                                        isError = trialPriceInvalid,
                                         singleLine = true,
                                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                                         modifier = Modifier.weight(1f)
                                     )
                                 }
 
-                                val parsedTp = trialPriceText.replace(",", ".").toDoubleOrNull() ?: 0.0
+                                val parsedTp = CurrencyOption.parseAmount(trialPriceText) ?: 0.0
                                 if (parsedTp > 0.0) {
                                     Text("Abrechnung des Test-Preises", style = MaterialTheme.typography.labelMedium)
                                     FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -343,16 +353,16 @@ fun SubscriptionEditorDialog(
                                 val durationDays = ChronoUnit.DAYS.between(trialStartDate, trialEndDate).coerceAtLeast(0)
                                 val previewSub = Subscription(
                                     name = name.ifBlank { "Test" },
-                                    price = priceText.replace(",", ".").toDoubleOrNull() ?: 0.0,
+                                    price = CurrencyOption.parseAmount(priceText) ?: 0.0,
                                     cycle = cycle,
                                     status = SubStatus.TRIAL,
                                     trialStartDate = trialStartDate,
                                     trialEndDate = trialEndDate,
-                                    trialPrice = parsedTp.coerceAtLeast(0.0),
+                                    trialPrice = parsedTp,
                                     trialBillingMode = trialBillingMode,
                                     sharedCount = sharedCount
                                 )
-                                val monthlyTrial = previewSub.trialMonthlyCost(settings.enableSharedCosts && settings.useMyShareInTotals)
+                                val monthlyTrial = previewSub.trialMonthlyCost(settings.countMyShareOnly)
                                 val summaryText = if (parsedTp <= 0.0) {
                                     "Kostenlos für $durationDays Tage (bis ${trialEndDate.format(Subscription.DATE_FORMAT)})"
                                 } else {
@@ -440,7 +450,7 @@ fun SubscriptionEditorDialog(
                                 )
                             }
                         }
-                        val parsed = priceText.replace(",", ".").toDoubleOrNull()
+                        val parsed = CurrencyOption.parseAmount(priceText)
                         if (sharedCount > 1 && parsed != null && parsed > 0) {
                             Text(
                                 text = "Dein regulärer Anteil: ${settings.currency.format(parsed / sharedCount)} / ${cycle.shortLabel}",
@@ -454,7 +464,7 @@ fun SubscriptionEditorDialog(
                     Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                         OutlinedTextField(
                             value = noticeDaysText,
-                            onValueChange = { noticeDaysText = it.filter(Char::isDigit) },
+                            onValueChange = { noticeDaysText = it.filter(Char::isDigit).take(4) },
                             label = { Text("Frist (Tage)") },
                             singleLine = true,
                             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
@@ -462,7 +472,7 @@ fun SubscriptionEditorDialog(
                         )
                         OutlinedTextField(
                             value = reminderDaysText,
-                            onValueChange = { reminderDaysText = it.filter(Char::isDigit) },
+                            onValueChange = { reminderDaysText = it.filter(Char::isDigit).take(4) },
                             label = { Text("Erinnerung (T. vorher)") },
                             singleLine = true,
                             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
@@ -569,7 +579,7 @@ fun SubscriptionEditorDialog(
                                 }
                             }
                         }
-                        initial?.totalSpentSinceStart(useMyShare = settings.useMyShareInTotals)?.let { spent ->
+                        initial?.totalSpentSinceStart(today, settings.countMyShareOnly)?.let { spent ->
                             Text(
                                 text = "Bisherige Ausgaben seit Beginn: ${settings.currency.format(spent)}",
                                 style = MaterialTheme.typography.bodySmall,
