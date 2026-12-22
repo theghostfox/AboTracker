@@ -417,11 +417,15 @@ fun SubscriptionEditorDialog(
                                 modifier = Modifier
                                     .weight(1f)
                                     .height(56.dp),
-                                shape = RoundedCornerShape(4.dp)
+                                shape = RoundedCornerShape(4.dp),
+                                contentPadding = PaddingValues(horizontal = 12.dp)
                             ) {
                                 Icon(Icons.Default.CalendarMonth, null, modifier = Modifier.size(18.dp))
                                 Spacer(Modifier.width(6.dp))
-                                Text(renewalDate.format(Subscription.DATE_FORMAT))
+                                Column {
+                                    Text("Verlängerung am", style = MaterialTheme.typography.labelSmall)
+                                    Text(renewalDate.format(Subscription.DATE_FORMAT))
+                                }
                             }
                         }
                     }

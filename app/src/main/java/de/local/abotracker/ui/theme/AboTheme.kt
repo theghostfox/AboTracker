@@ -12,6 +12,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.remember
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalContext
 import de.local.abotracker.model.AccentPreset
@@ -51,8 +52,9 @@ fun AboTrackerTheme(
 }
 
 private fun createColorScheme(isDark: Boolean, amoled: Boolean, accent: Color): ColorScheme {
-    val accentSoftLight = accent.copy(alpha = 0.14f)
-    val accentSoftDark = accent.copy(alpha = 0.28f)
+    // Deckend gemischt: Halbtransparent würde z. B. unter dem „+“-Button der Listeninhalt durchscheinen
+    val accentSoftLight = accent.copy(alpha = 0.14f).compositeOver(Color.White)
+    val accentSoftDark = accent.copy(alpha = 0.28f).compositeOver(if (amoled) Color.Black else Color(0xFF141218))
 
     return if (isDark) {
         val base = darkColorScheme(
