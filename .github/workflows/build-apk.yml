@@ -7,6 +7,10 @@ on:
     paths-ignore:
       - '**.md'
       - 'docs/**'
+  pull_request:
+    paths-ignore:
+      - '**.md'
+      - 'docs/**'
   workflow_dispatch:
     inputs:
       version_name:
@@ -15,10 +19,39 @@ on:
         default: ''
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Repository auschecken
+        uses: actions/checkout@v4
+
+      - name: Java 17 einrichten
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - name: Gradle einrichten
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: 8.10.2
+
+      - name: Unit-Tests ausführen
+        run: gradle testDebugUnitTest
+
+      # In Pull Requests zusätzlich prüfen, dass der optimierte Release-Build (R8) durchläuft
+      - name: Release-Build prüfen
+        if: github.event_name == 'pull_request'
+        run: gradle assembleRelease
+
   build:
+    needs: test
+    if: github.event_name != 'pull_request'
+    permissions:
+      contents: write
     runs-on: ubuntu-latest
 
     steps:
@@ -40,19 +73,22 @@ jobs:
 
       - name: Version bestimmen
         id: version
+        env:
+          INPUT_VERSION: ${{ github.event.inputs.version_name }}
         run: |
           GRADLE_VER=$(sed -n 's/.*appVersionName.*"\([^"]*\)".*/\1/p' app/build.gradle.kts | head -n 1)
           GRADLE_VER="${GRADLE_VER:-1.1.0}"
-          if [ -n "${{ github.event.inputs.version_name }}" ]; then
-            VER="${{ github.event.inputs.version_name }}"
-          elif [[ "${{ github.ref }}" == refs/tags/v* ]]; then
+          if [ -n "$INPUT_VERSION" ]; then
+            VER="$INPUT_VERSION"
+          elif [[ "$GITHUB_REF" == refs/tags/v* ]]; then
             VER="${GITHUB_REF_NAME#v}"
           else
             VER="${GRADLE_VER}"
           fi
           CODE="${{ github.run_number }}"
           TAG="v${VER}"
-          if git rev-parse "$TAG" >/dev/null 2>&1; then
+          # Bei einem Tag-Push existiert der Tag naturgemäß schon und soll genau so veröffentlicht werden
+          if [[ "$GITHUB_REF" != "refs/tags/$TAG" ]] && git rev-parse "$TAG" >/dev/null 2>&1; then
             TAG="v${VER}-build.${CODE}"
           fi
           echo "version_name=${VER}" >> "$GITHUB_OUTPUT"
